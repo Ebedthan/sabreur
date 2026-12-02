@@ -49,11 +49,31 @@ pub struct Cli {
     pub force: bool,
 
     /// Proceed even if two registered barcodes are too close together to
-    /// be reliably distinguished at the chosen --mismatch tolerance
-    /// (normally a hard error; reads that tie between them are routed to
-    /// the unknown/unmatched output)
+    /// be reliably distinguished at the chosen tolerance (--mismatch, or
+    /// --max-edits in --long-read mode); normally a hard error. Reads
+    /// that tie between two barcodes are routed to the unknown/unmatched
+    /// output either way.
     #[arg(long, action = clap::ArgAction::SetTrue)]
     pub allow_ambiguous_barcodes: bool,
+
+    /// Treat input as long reads (e.g. Oxford Nanopore or PacBio): match
+    /// barcodes by indel-tolerant edit distance instead of Hamming
+    /// distance, search both strands, and look for the barcode near
+    /// either end of the read. Single-end only (long-read platforms
+    /// aren't paired-end), so a reverse file may not be given alongside
+    /// this flag.
+    #[arg(long, action = clap::ArgAction::SetTrue)]
+    pub long_read: bool,
+
+    /// Maximum edit distance (substitutions + insertions + deletions)
+    /// allowed when matching barcodes in --long-read mode
+    #[arg(long, default_value_t = 2)]
+    pub max_edits: u8,
+
+    /// How many bases of drift to tolerate when searching for a barcode
+    /// near either end of a long read, in --long-read mode
+    #[arg(long, default_value_t = 20)]
+    pub search_window: usize,
 
     /// Decrease program verbosity
     #[arg(short, long, action = clap::ArgAction::SetTrue)]

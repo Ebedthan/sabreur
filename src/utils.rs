@@ -151,10 +151,14 @@ pub fn create_output_writer(
         .create(true)
         .append(true)
         .open(path)?;
-    Ok(niffler::send::get_writer(Box::new(file), compression, level)?)
+    Ok(niffler::send::get_writer(
+        Box::new(file),
+        compression,
+        level,
+    )?)
 }
 
-// Tests -----------------------------------------------------------------------------
+// Tests
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,7 +260,7 @@ mod tests {
     // (parse_barcode_table / check_barcode_separation); see its own test
     // module for the equivalent coverage under the new schema.
 
-    // -- create_output_writer ---------------------------------------------
+    // create_output_writer
 
     #[test]
     fn test_create_output_writer_roundtrip_uncompressed() {
@@ -301,10 +305,9 @@ mod tests {
             // finalization caveat discussed for niffler's boxed writers).
         }
 
-        let (_, format) = niffler::send::sniff(Box::new(io::BufReader::new(
-            File::open(&path).unwrap(),
-        )))
-        .expect("sniff failed");
+        let (_, format) =
+            niffler::send::sniff(Box::new(io::BufReader::new(File::open(&path).unwrap())))
+                .expect("sniff failed");
         assert_eq!(format, niffler::send::compression::Format::Gzip);
     }
 }

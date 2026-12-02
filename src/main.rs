@@ -41,10 +41,22 @@ fn main() -> anyhow::Result<()> {
 
     // Determine mode
     let is_pe = cli.reverse.is_some();
+    if cli.long_read && is_pe {
+        return Err(anyhow!(
+            "--long-read cannot be combined with a reverse file: long-read platforms \
+             (Oxford Nanopore, PacBio) aren't sequenced as paired-end reads."
+        ));
+    }
     info!(
         "sabreur v{} starting up in {} mode",
         env!("CARGO_PKG_VERSION"),
-        if is_pe { "paired-end" } else { "single-end" }
+        if cli.long_read {
+            "long-read"
+        } else if is_pe {
+            "paired-end"
+        } else {
+            "single-end"
+        }
     );
 
     // Read and validate the barcode file up front, before touching the
@@ -56,7 +68,7 @@ fn main() -> anyhow::Result<()> {
 
     // Dual/combinatorial-index barcode files are accepted by the parser
     // (so they can be validated up front) but the demux engine that
-    // understands a second barcode component doesn't exist yet -- that's
+    // understands a second barcode component doesn't exist yet, that's
     // a later milestone. Fail clearly now rather than silently ignoring
     // the second component.
     if table.dual_index {
@@ -72,7 +84,11 @@ fn main() -> anyhow::Result<()> {
             "Barcode file '{}' is set up for {} mode ('sample2' column {}), but the command \
              line is set up for {} mode. These must match.",
             cli.barcode,
-            if table.paired { "paired-end" } else { "single-end" },
+            if table.paired {
+                "paired-end"
+            } else {
+                "single-end"
+            },
             if table.paired { "present" } else { "absent" },
             if is_pe { "paired-end" } else { "single-end" }
         ));
@@ -84,14 +100,25 @@ fn main() -> anyhow::Result<()> {
              between two barcodes will be routed to the unknown/unmatched output."
         );
     } else {
-        barcode::check_barcode_separation(&table, mismatch)
+        let tolerance = if cli.long_read {
+            cli.max_edits
+        } else {
+            mismatch
+        };
+        barcode::check_barcode_separation(&table, tolerance, cli.long_read)
             .with_context(|| format!("Invalid barcode file '{}'", cli.barcode))?;
     }
 
     let mut barcode_info: demux::Barcode = HashMap::new();
     let mut record_stats: HashMap<&[u8], u32> = HashMap::new();
 
-    if mismatch != 0 {
+    if cli.long_read {
+        info!(
+            "Matching barcodes by edit distance (max {} edit(s)), searching both strands within \
+             {} base(s) of either read end",
+            cli.max_edits, cli.search_window
+        );
+    } else if mismatch != 0 {
         warn!("Allowing up to {} mismatches", mismatch);
     }
 
@@ -206,8 +233,20 @@ fn main() -> anyhow::Result<()> {
         let unknown_writer = utils::create_output_writer(&unknown_path, output_format, level)?;
         barcode_info.insert(b"XXX", vec![unknown_writer]);
 
-        let (stats, unk_empty) =
-            demux::se_demux(&cli.forward, &mut barcode_info, mismatch, &mut record_stats)?;
+        let (stats, unk_empty) = if cli.long_read {
+            if cli.mismatch != 0 {
+                warn!("--mismatch is ignored in --long-read mode; use --max-edits instead");
+            }
+            demux::longread_demux(
+                &cli.forward,
+                &mut barcode_info,
+                cli.max_edits,
+                cli.search_window,
+                &mut record_stats,
+            )?
+        } else {
+            demux::se_demux(&cli.forward, &mut barcode_info, mismatch, &mut record_stats)?
+        };
 
         if !cli.quiet {
             for (barcode, count) in stats {
