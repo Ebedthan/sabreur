@@ -98,53 +98,9 @@ pub fn to_niffler_level(int_level: u8) -> niffler::Level {
     }
 }
 
-// Apply a best-match algorithm to find the barcode with the fewest mismatches
-pub fn best_barcode_match<'a>(
-    barcodes: &[&'a [u8]],
-    seq: &[u8],
-    max_mismatch: u8,
-) -> Option<&'a [u8]> {
-    let mut best: Option<(u8, &'a [u8])> = None;
-    let mut tied = false;
-
-    for &bc in barcodes {
-        let mismatches = bc
-            .iter()
-            .zip(seq.iter())
-            .map(|(a, b)| (a != b) as u8)
-            .sum::<u8>();
-        if mismatches > max_mismatch {
-            continue;
-        }
-
-        match best {
-            None => best = Some((mismatches, bc)),
-            Some((best_count, _)) if mismatches < best_count => {
-                best = Some((mismatches, bc));
-                tied = false;
-            }
-            Some((best_count, _)) if mismatches == best_count => tied = true,
-            _ => {}
-        }
-    }
-
-    if tied {
-        None
-    } else {
-        best.map(|(_, bc)| bc)
-    }
-}
-
-// Compare provided barcode with a sequence
-pub fn bc_cmp(bc: &[u8], seq: &[u8], mismatch: u8) -> bool {
-    // This wonderful line below compute the number of
-    // character mismatch between two strings
-    bc.iter()
-        .zip(seq.iter())
-        .map(|(a, b)| (a != b) as u8)
-        .sum::<u8>()
-        <= mismatch
-}
+// Barcode matching (Hamming-window / strand-aware / tie policy) moved to
+// src/matching.rs (find_best_match); see its own test module for the
+// equivalent coverage plus the new window/strand capabilities.
 
 pub fn which_format(filename: &str) -> anyhow::Result<niffler::send::compression::Format> {
     let file = File::open(filename)?;
@@ -195,14 +151,10 @@ pub fn create_output_writer(
         .create(true)
         .append(true)
         .open(path)?;
-    Ok(niffler::send::get_writer(
-        Box::new(file),
-        compression,
-        level,
-    )?)
+    Ok(niffler::send::get_writer(Box::new(file), compression, level)?)
 }
 
-// Tests
+// Tests -----------------------------------------------------------------------------
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,36 +169,6 @@ mod tests {
             ),
             PathBuf::from("path/file.gz")
         );
-    }
-
-    #[test]
-    fn test_bc_cmp_ok() {
-        let seq = b"ATCGATCGATCG";
-        let bc = b"ATCG";
-        assert!(bc_cmp(bc, seq, 0));
-    }
-
-    #[test]
-    fn test_bc_cmp_not_ok() {
-        let bc = b"TGCA";
-        let seq = b"ATCGATCGATCG";
-
-        assert!(!bc_cmp(bc, seq, 0));
-    }
-
-    #[test]
-    fn test_bc_cmp_mismatch_ok() {
-        let bc = b"AACG";
-        let seq = b"ATCGATCGATCG";
-        assert!(bc_cmp(bc, seq, 1));
-    }
-
-    #[test]
-    fn test_bc_cmp_mismatch_not_ok() {
-        let bc = b"AACG";
-        let seq = b"ATCGATCGATCG";
-
-        assert!(!bc_cmp(bc, seq, 0));
     }
 
     #[test]
@@ -326,66 +248,15 @@ mod tests {
         );
     }
 
-    // best_barcode_match
-
-    #[test]
-    fn test_best_barcode_match_exact_wins_over_mismatch() {
-        // "AACGTA" is 1 mismatch from ACCGTA and 2+ from ATTGTT; ACCGTA
-        // is the correct pick even though a naive first-found search
-        // (depending on hashmap order) could have picked either.
-        let barcodes: Vec<&[u8]> = vec![b"ACCGTA", b"ATTGTT"];
-        let seq = b"ACCGTA";
-        assert_eq!(
-            best_barcode_match(&barcodes, seq, 1),
-            Some(b"ACCGTA".as_ref())
-        );
-    }
-
-    #[test]
-    fn test_best_barcode_match_prefers_lower_mismatch_count() {
-        // seq is 1 mismatch from "AACGTA" and 3 mismatches from "TTTGTA";
-        // the lower mismatch count must win even though both are within
-        // threshold.
-        let barcodes: Vec<&[u8]> = vec![b"AACGTA", b"TTTGTA"];
-        let seq = b"ACCGTA";
-        assert_eq!(
-            best_barcode_match(&barcodes, seq, 3),
-            Some(b"AACGTA".as_ref())
-        );
-    }
-
-    #[test]
-    fn test_best_barcode_match_ambiguous_tie_returns_none() {
-        // seq is exactly 1 mismatch from both barcodes -- a genuine tie.
-        // The correct behavior is None (caller routes to unknown), not an
-        // arbitrary pick of whichever came first.
-        let barcodes: Vec<&[u8]> = vec![b"AACGTA", b"ACCGTT"];
-        let seq = b"ACCGTA";
-        assert_eq!(best_barcode_match(&barcodes, seq, 1), None);
-    }
-
-    #[test]
-    fn test_best_barcode_match_no_candidate_within_threshold() {
-        let barcodes: Vec<&[u8]> = vec![b"TTTTTT"];
-        let seq = b"ACCGTA";
-        assert_eq!(best_barcode_match(&barcodes, seq, 1), None);
-    }
-
-    #[test]
-    fn test_best_barcode_match_single_exact_candidate() {
-        let barcodes: Vec<&[u8]> = vec![b"ACCGTA"];
-        let seq = b"ACCGTA";
-        assert_eq!(
-            best_barcode_match(&barcodes, seq, 0),
-            Some(b"ACCGTA".as_ref())
-        );
-    }
+    // Barcode matching moved to src/matching.rs (find_best_match); see its
+    // own test module for the equivalent coverage plus the new
+    // window/strand capabilities.
 
     // Barcode-file parsing/validation moved to src/barcode.rs
-    // (parse_barcode_table / check_barcode_separation), see its own test
+    // (parse_barcode_table / check_barcode_separation); see its own test
     // module for the equivalent coverage under the new schema.
 
-    // create_output_writer
+    // -- create_output_writer ---------------------------------------------
 
     #[test]
     fn test_create_output_writer_roundtrip_uncompressed() {
@@ -430,9 +301,10 @@ mod tests {
             // finalization caveat discussed for niffler's boxed writers).
         }
 
-        let (_, format) =
-            niffler::send::sniff(Box::new(io::BufReader::new(File::open(&path).unwrap())))
-                .expect("sniff failed");
+        let (_, format) = niffler::send::sniff(Box::new(io::BufReader::new(
+            File::open(&path).unwrap(),
+        )))
+        .expect("sniff failed");
         assert_eq!(format, niffler::send::compression::Format::Gzip);
     }
 }

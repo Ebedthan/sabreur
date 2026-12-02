@@ -17,6 +17,7 @@ use log::{error, info, warn};
 mod barcode;
 mod cli;
 mod demux;
+mod matching;
 mod utils;
 
 fn main() -> anyhow::Result<()> {
@@ -71,11 +72,7 @@ fn main() -> anyhow::Result<()> {
             "Barcode file '{}' is set up for {} mode ('sample2' column {}), but the command \
              line is set up for {} mode. These must match.",
             cli.barcode,
-            if table.paired {
-                "paired-end"
-            } else {
-                "single-end"
-            },
+            if table.paired { "paired-end" } else { "single-end" },
             if table.paired { "present" } else { "absent" },
             if is_pe { "paired-end" } else { "single-end" }
         ));

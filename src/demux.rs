@@ -6,7 +6,8 @@
 use std::collections::HashMap;
 use std::io::Write;
 
-use crate::utils::{self, write_seqs};
+use crate::matching::{self, MatchMode, SearchWindow, Strand};
+use crate::utils::write_seqs;
 
 pub type Barcode<'a> = HashMap<&'a [u8], Vec<Box<dyn Write + Send + 'static>>>;
 
@@ -35,22 +36,27 @@ pub fn se_demux<'a, 'n>(
         .collect();
     barcodes.sort_unstable();
 
-    let Some(&first_key) = barcodes.first() else {
+    if barcodes.is_empty() {
         return Err(anyhow::anyhow!("Barcode data is empty"));
-    };
-    let bc_len = first_key.len();
+    }
 
     // Track whether unknown file has data
     let mut is_unk_empty = true;
+
+    // Single fixed offset, forward strand only: the window-search and
+    // strand-search generalizations (matching.rs) default to exactly
+    // today's behavior until a wider window or Strand::Both is actually
+    // requested by a future CLI flag.
+    let window = SearchWindow::exact();
+    let mode = MatchMode::Hamming { max_mismatch: mismatch };
 
     // Process each record
     while let Some(record) = reader.next() {
         let record = record?;
 
         let seq = record.seq();
-        let matched = (seq.len() >= bc_len)
-            .then(|| utils::best_barcode_match(&barcodes, &seq[..bc_len], mismatch))
-            .flatten();
+        let matched =
+            matching::find_best_match(&barcodes, &seq, &window, Strand::Forward, mode).map(|m| m.barcode);
 
         match matched {
             Some(bc) => {
@@ -99,10 +105,12 @@ pub fn pe_demux<'a, 'n>(
         .collect();
     barcodes.sort_unstable();
 
-    let Some(&first_barcode) = barcodes.first() else {
+    if barcodes.is_empty() {
         return Err(anyhow::anyhow!("Barcode data is empty"));
-    };
-    let bc_len = first_barcode.len();
+    }
+
+    let window = SearchWindow::exact();
+    let mode = MatchMode::Hamming { max_mismatch: mismatch };
 
     // Process forward and reverse reads together, in lockstep, so that mates
     // always stay paired. The barcode is looked up from the forward (R1)
@@ -128,9 +136,8 @@ pub fn pe_demux<'a, 'n>(
         };
 
         let fwd_seq = fwd_record.seq();
-        let matched = (fwd_seq.len() >= bc_len)
-            .then(|| utils::best_barcode_match(&barcodes, &fwd_seq[..bc_len], mismatch))
-            .flatten();
+        let matched =
+            matching::find_best_match(&barcodes, &fwd_seq, &window, Strand::Forward, mode).map(|m| m.barcode);
 
         match matched {
             Some(bc) => {
@@ -158,7 +165,7 @@ pub fn pe_demux<'a, 'n>(
     Ok((nb_records, final_str))
 }
 
-// Tests
+// Tests ----------------------------------------------------------------------
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,9 +296,9 @@ mod tests {
         let mut nb_records: HashMap<&[u8], u32> = HashMap::new();
 
         // tests/test.fa.gz contains: read1 (matches ACCGTA exactly),
-        // read2 (ATTGTT-prefixed, no match since only ACCGTA is
+        // read2 (ATTGTT-prefixed -- no match since only ACCGTA is
         // registered here), read3 (no barcode match), read4 (shorter than
-        // the barcode, must not panic, must land in unknown).
+        // the barcode -- must not panic, must land in unknown).
         let (stats, unk_empty) =
             se_demux("tests/test.fa.gz", &mut bc_data, 0, &mut nb_records).expect("demux failed");
 
@@ -326,7 +333,7 @@ mod tests {
         bc_data.insert(b"XXX", vec![boxed_tempfile()]);
         let mut nb_records: HashMap<&[u8], u32> = HashMap::new();
 
-        // Only the XXX sentinel is present, no real barcodes, so this
+        // Only the XXX sentinel is present -- no real barcodes -- so this
         // must fail with a clear error, not panic on an empty Vec.
         let result = se_demux("tests/test.fa.gz", &mut bc_data, 0, &mut nb_records);
         assert!(result.is_err());
@@ -380,7 +387,7 @@ mod tests {
             .read_to_string(&mut rev_content)
             .unwrap();
         // pair1's R2 mate must be here too, even though its own sequence
-        // doesn't start with ACCGTA, it follows R1's assignment.
+        // doesn't start with ACCGTA -- it follows R1's assignment.
         assert!(rev_content.contains("pair1"));
         assert!(!rev_content.contains("pair2"));
 
@@ -407,7 +414,7 @@ mod tests {
 
         let mut nb_records: HashMap<&[u8], u32> = HashMap::new();
 
-        // test_R1.fq.gz has 2 records, short_R2.fq.gz has only 1, this
+        // test_R1.fq.gz has 2 records, short_R2.fq.gz has only 1 -- this
         // must be a clear error, not silently truncate to the shorter file.
         let result = pe_demux(
             "tests/test_R1.fq.gz",
