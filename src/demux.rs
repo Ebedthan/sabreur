@@ -158,7 +158,7 @@ pub fn pe_demux<'a, 'n>(
     Ok((nb_records, final_str))
 }
 
-// Tests ----------------------------------------------------------------------
+// Tests
 #[cfg(test)]
 mod tests {
     use super::*;

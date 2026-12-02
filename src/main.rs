@@ -14,6 +14,7 @@ use clap::Parser;
 use cli::Cli;
 use log::{error, info, warn};
 
+mod barcode;
 mod cli;
 mod demux;
 mod utils;
@@ -40,7 +41,8 @@ fn main() -> anyhow::Result<()> {
     // Determine mode
     let is_pe = cli.reverse.is_some();
     info!(
-        "sabreur v0.7 starting up in {} mode",
+        "sabreur v{} starting up in {} mode",
+        env!("CARGO_PKG_VERSION"),
         if is_pe { "paired-end" } else { "single-end" }
     );
 
@@ -48,9 +50,47 @@ fn main() -> anyhow::Result<()> {
     // output directory, so a malformed barcode file fails fast without
     // side effects on disk.
     let barcode_content = fs::read_to_string(&cli.barcode)?;
-    let barcode_fields = utils::split_by_tab(&barcode_content)?;
-    utils::validate_barcode_fields(&barcode_fields, is_pe)
+    let table = barcode::parse_barcode_table(&barcode_content)
         .with_context(|| format!("Invalid barcode file '{}'", cli.barcode))?;
+
+    // Dual/combinatorial-index barcode files are accepted by the parser
+    // (so they can be validated up front) but the demux engine that
+    // understands a second barcode component doesn't exist yet -- that's
+    // a later milestone. Fail clearly now rather than silently ignoring
+    // the second component.
+    if table.dual_index {
+        return Err(anyhow!(
+            "Barcode file '{}' declares a 'barcode2' column (dual/combinatorial-index mode), \
+             which this build of sabreur does not yet demultiplex. Use a single-index barcode \
+             file (barcode1 column only) for now.",
+            cli.barcode
+        ));
+    }
+    if table.paired != is_pe {
+        return Err(anyhow!(
+            "Barcode file '{}' is set up for {} mode ('sample2' column {}), but the command \
+             line is set up for {} mode. These must match.",
+            cli.barcode,
+            if table.paired {
+                "paired-end"
+            } else {
+                "single-end"
+            },
+            if table.paired { "present" } else { "absent" },
+            if is_pe { "paired-end" } else { "single-end" }
+        ));
+    }
+
+    if cli.allow_ambiguous_barcodes {
+        warn!(
+            "Skipping the barcode-separation check (--allow-ambiguous-barcodes): reads that tie \
+             between two barcodes will be routed to the unknown/unmatched output."
+        );
+    } else {
+        barcode::check_barcode_separation(&table, mismatch)
+            .with_context(|| format!("Invalid barcode file '{}'", cli.barcode))?;
+    }
+
     let mut barcode_info: demux::Barcode = HashMap::new();
     let mut record_stats: HashMap<&[u8], u32> = HashMap::new();
 
@@ -89,7 +129,7 @@ fn main() -> anyhow::Result<()> {
     // for every record written to that file, this is what avoids
     // re-creating a compressor per record. Return type must match
     // utils::create_output_writer exactly: Box<dyn Write + Send>, wrapped
-    // in anyhow::Result (not niffler::Error -- anyhow converts it via `?`
+    // in anyhow::Result (not niffler::Error, anyhow converts it via `?`
     // inside create_output_writer already).
     let create_writer =
         |name: &str, format| -> anyhow::Result<Box<dyn std::io::Write + Send + 'static>> {
@@ -104,10 +144,13 @@ fn main() -> anyhow::Result<()> {
             reverse_format = output_format;
         }
 
-        for fields in &barcode_fields {
-            let forward_writer = create_writer(fields[1], output_format)?;
-            let reverse_writer = create_writer(fields[2], reverse_format)?;
-            barcode_info.insert(fields[0].as_bytes(), vec![forward_writer, reverse_writer]);
+        for sample in &table.samples {
+            let forward_writer = create_writer(&sample.names[0], output_format)?;
+            let reverse_writer = create_writer(&sample.names[1], reverse_format)?;
+            barcode_info.insert(
+                sample.components[0].seq.as_bytes(),
+                vec![forward_writer, reverse_writer],
+            );
         }
 
         let unknown_fwd_path =
@@ -156,9 +199,9 @@ fn main() -> anyhow::Result<()> {
             _ => {}
         }
     } else {
-        for fields in &barcode_fields {
-            let writer = create_writer(fields[1], output_format)?;
-            barcode_info.insert(fields[0].as_bytes(), vec![writer]);
+        for sample in &table.samples {
+            let writer = create_writer(&sample.names[0], output_format)?;
+            barcode_info.insert(sample.components[0].seq.as_bytes(), vec![writer]);
         }
 
         let unknown_path = utils::create_relpath_from(&cli.output, "unknown.fa", output_format);

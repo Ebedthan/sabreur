@@ -7,7 +7,6 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use anyhow::anyhow;
 use fern::colors::ColoredLevelConfig;
 
 use crate::cli;
@@ -99,18 +98,6 @@ pub fn to_niffler_level(int_level: u8) -> niffler::Level {
     }
 }
 
-// Split a &str at each \t
-pub fn split_by_tab(string: &str) -> anyhow::Result<Vec<Vec<&str>>> {
-    if string.contains('\t') {
-        Ok(string
-            .lines()
-            .map(|line| line.split('\t').collect())
-            .collect())
-    } else {
-        Err(anyhow!("Input string is not tab-delimited"))
-    }
-}
-
 // Apply a best-match algorithm to find the barcode with the fewest mismatches
 pub fn best_barcode_match<'a>(
     barcodes: &[&'a [u8]],
@@ -149,7 +136,7 @@ pub fn best_barcode_match<'a>(
 }
 
 // Compare provided barcode with a sequence
-pub fn _bc_cmp(bc: &[u8], seq: &[u8], mismatch: u8) -> bool {
+pub fn bc_cmp(bc: &[u8], seq: &[u8], mismatch: u8) -> bool {
     // This wonderful line below compute the number of
     // character mismatch between two strings
     bc.iter()
@@ -215,78 +202,7 @@ pub fn create_output_writer(
     )?)
 }
 
-const IUPAC_CODES: &[u8] = b"ACGTUNRYSWKMBDHV";
-
-// Validates the fields of a barcode file, ensuring it has the correct number of columns,
-// contains only valid IUPAC nucleotide codes, and has unique barcodes.
-pub fn validate_barcode_fields(fields: &[Vec<&str>], paired: bool) -> anyhow::Result<()> {
-    if fields.is_empty() {
-        return Err(anyhow!("Barcode file is empty"));
-    }
-
-    let expected_cols = if paired { 3 } else { 2 };
-    let mut seen_barcodes: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    let mut bc_len: Option<usize> = None;
-
-    for (idx, row) in fields.iter().enumerate() {
-        let line_no = idx + 1;
-
-        if row.len() != expected_cols {
-            return Err(anyhow!(
-                "Barcode file line {}: expected {} tab-separated column(s) ({}), found {}",
-                line_no,
-                expected_cols,
-                if paired {
-                    "barcode, forward sample name, reverse sample name"
-                } else {
-                    "barcode, sample name"
-                },
-                row.len()
-            ));
-        }
-
-        let barcode = row[0];
-
-        if row.iter().any(|field| field.is_empty()) {
-            return Err(anyhow!(
-                "Barcode file line {}: contains an empty field",
-                line_no
-            ));
-        }
-
-        if barcode.eq_ignore_ascii_case("XXX") {
-            return Err(anyhow!("Barcode file line {}: 'XXX' is reserved internally for unknown/unmatched reads and cannot be used as a barcode", line_no));
-        }
-
-        if !barcode
-            .bytes()
-            .all(|b| IUPAC_CODES.contains(&b.to_ascii_uppercase()))
-        {
-            return Err(anyhow!("Barcode file line {}: barcode '{}' contains characters that are not valid IUPAC nucleotide codes", line_no, barcode));
-        }
-
-        match bc_len {
-            None => bc_len = Some(barcode.len()),
-            Some(len) if len != barcode.len() => {
-                return Err(anyhow!("Barcode file line {}: barcode '{}' has length {}, but earlier barcodes in this file have length {}. All barcodes must be the same length.",
-                    line_no, barcode, barcode.len(), len));
-            }
-            _ => {}
-        }
-
-        if !seen_barcodes.insert(barcode) {
-            return Err(anyhow!(
-                "Barcode file line {}: barcode '{}' appears more than once",
-                line_no,
-                barcode
-            ));
-        }
-    }
-
-    Ok(())
-}
-
-// Tests -----------------------------------------------------------------------------
+// Tests
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,7 +218,7 @@ mod tests {
             PathBuf::from("path/file.gz")
         );
     }
-    /*
+
     #[test]
     fn test_bc_cmp_ok() {
         let seq = b"ATCGATCGATCG";
@@ -331,22 +247,6 @@ mod tests {
         let seq = b"ATCGATCGATCG";
 
         assert!(!bc_cmp(bc, seq, 0));
-    }*/
-
-    #[test]
-    fn test_split_by_tab() {
-        let mystring = "Hello\tWorld\tEarth\nBrian\twas\tthere";
-        let fields = split_by_tab(mystring).unwrap();
-        assert_eq!(
-            fields,
-            [["Hello", "World", "Earth"], ["Brian", "was", "there"]]
-        );
-    }
-
-    #[test]
-    fn test_split_by_tab_not_ok() {
-        let mystring = "HelloWorldEarth\nBrianwasthere";
-        assert!(split_by_tab(mystring).is_err());
     }
 
     #[test]
@@ -426,7 +326,7 @@ mod tests {
         );
     }
 
-    // -- best_barcode_match ---------------------------------------------
+    // best_barcode_match
 
     #[test]
     fn test_best_barcode_match_exact_wins_over_mismatch() {
@@ -456,7 +356,7 @@ mod tests {
 
     #[test]
     fn test_best_barcode_match_ambiguous_tie_returns_none() {
-        // seq is exactly 1 mismatch from both barcodes, a genuine tie.
+        // seq is exactly 1 mismatch from both barcodes -- a genuine tie.
         // The correct behavior is None (caller routes to unknown), not an
         // arbitrary pick of whichever came first.
         let barcodes: Vec<&[u8]> = vec![b"AACGTA", b"ACCGTT"];
@@ -481,73 +381,11 @@ mod tests {
         );
     }
 
-    // -- validate_barcode_fields ------------------------------------------
+    // Barcode-file parsing/validation moved to src/barcode.rs
+    // (parse_barcode_table / check_barcode_separation), see its own test
+    // module for the equivalent coverage under the new schema.
 
-    #[test]
-    fn test_validate_barcode_fields_valid_se() {
-        let fields = vec![vec!["ACCGTA", "sample1"], vec!["ATTGTT", "sample2"]];
-        assert!(validate_barcode_fields(&fields, false).is_ok());
-    }
-
-    #[test]
-    fn test_validate_barcode_fields_valid_pe() {
-        let fields = vec![
-            vec!["ACCGTA", "sample1_R1", "sample1_R2"],
-            vec!["ATTGTT", "sample2_R1", "sample2_R2"],
-        ];
-        assert!(validate_barcode_fields(&fields, true).is_ok());
-    }
-
-    #[test]
-    fn test_validate_barcode_fields_empty_file() {
-        let fields: Vec<Vec<&str>> = vec![];
-        assert!(validate_barcode_fields(&fields, false).is_err());
-    }
-
-    #[test]
-    fn test_validate_barcode_fields_wrong_column_count() {
-        // PE mode expects 3 columns; this row only has 2.
-        let fields = vec![vec!["ACCGTA", "sample1"]];
-        assert!(validate_barcode_fields(&fields, true).is_err());
-    }
-
-    #[test]
-    fn test_validate_barcode_fields_empty_field_rejected() {
-        let fields = vec![vec!["ACCGTA", ""]];
-        assert!(validate_barcode_fields(&fields, false).is_err());
-    }
-
-    #[test]
-    fn test_validate_barcode_fields_xxx_barcode_rejected() {
-        let fields = vec![vec!["XXX", "sample1"]];
-        assert!(validate_barcode_fields(&fields, false).is_err());
-    }
-
-    #[test]
-    fn test_validate_barcode_fields_xxx_rejected_case_insensitive() {
-        let fields = vec![vec!["xxx", "sample1"]];
-        assert!(validate_barcode_fields(&fields, false).is_err());
-    }
-
-    #[test]
-    fn test_validate_barcode_fields_non_iupac_characters_rejected() {
-        let fields = vec![vec!["ACCZTA", "sample1"]];
-        assert!(validate_barcode_fields(&fields, false).is_err());
-    }
-
-    #[test]
-    fn test_validate_barcode_fields_mixed_length_rejected() {
-        let fields = vec![vec!["ACCGTA", "sample1"], vec!["ACC", "sample2"]];
-        assert!(validate_barcode_fields(&fields, false).is_err());
-    }
-
-    #[test]
-    fn test_validate_barcode_fields_duplicate_rejected() {
-        let fields = vec![vec!["ACCGTA", "sample1"], vec!["ACCGTA", "sample2"]];
-        assert!(validate_barcode_fields(&fields, false).is_err());
-    }
-
-    // -- create_output_writer ---------------------------------------------
+    // create_output_writer
 
     #[test]
     fn test_create_output_writer_roundtrip_uncompressed() {

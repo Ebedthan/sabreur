@@ -48,6 +48,13 @@ pub struct Cli {
     #[arg(long, action = clap::ArgAction::SetTrue)]
     pub force: bool,
 
+    /// Proceed even if two registered barcodes are too close together to
+    /// be reliably distinguished at the chosen --mismatch tolerance
+    /// (normally a hard error; reads that tie between them are routed to
+    /// the unknown/unmatched output)
+    #[arg(long, action = clap::ArgAction::SetTrue)]
+    pub allow_ambiguous_barcodes: bool,
+
     /// Decrease program verbosity
     #[arg(short, long, action = clap::ArgAction::SetTrue)]
     pub quiet: bool,
