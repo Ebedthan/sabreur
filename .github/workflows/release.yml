@@ -8,37 +8,47 @@ on:
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
+  verify:
+    name: Check tag matches Cargo.toml
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare versions
+        shell: bash
+        run: |
+          CARGO_VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "v${CARGO_VERSION}" != "${GITHUB_REF_NAME}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match Cargo.toml version v${CARGO_VERSION}" >&2
+            exit 1
+          fi
+
   build:
+    needs: verify
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            archive_ext: tar.xz
           - os: windows-2022
             target: x86_64-pc-windows-msvc
-            archive_ext: zip
-          - os: macos-13
-            target: x86_64-apple-darwin
-            archive_ext: tar.xz
-          - os: macos-14
-            target: aarch64-apple-darwin
-            archive_ext: tar.xz
 
     runs-on: ${{ matrix.os }}
-    env:
-      CARGO_TERM_COLOR: always
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
-        uses: actions-rs/toolchain@v1
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
-          target: ${{ matrix.target }}
-          override: true
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
 
       - name: Build release binary
         run: cargo build --release --target ${{ matrix.target }}
@@ -48,17 +58,18 @@ jobs:
         shell: bash
         run: |
           TOOL_NAME="sabreur"
-          VERSION="${GITHUB_REF##*/}"
-          ARCHIVE_NAME="${TOOL_NAME}-${VERSION}-${{ matrix.target }}.${{ matrix.archive_ext }}"
-          BIN_PATH="target/${{ matrix.target }}/release/$TOOL_NAME"
+          VERSION="${GITHUB_REF_NAME}"
+          ARCHIVE_NAME="${TOOL_NAME}-${VERSION}-${{ matrix.target }}.tar.xz"
+          BIN_DIR="target/${{ matrix.target }}/release"
           mkdir -p dist
-          tar -cJf "dist/$ARCHIVE_NAME" -C "$(dirname "$BIN_PATH")" "$TOOL_NAME"
+          tar -cJf "dist/$ARCHIVE_NAME" -C "$BIN_DIR" "$TOOL_NAME"
 
-          # Use shasum on macOS and sha256sum on Linux
+          # sha256sum on Linux, shasum on macOS
+          cd dist
           if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "dist/$ARCHIVE_NAME" > "dist/$ARCHIVE_NAME.sha256"
+            sha256sum "$ARCHIVE_NAME" > "$ARCHIVE_NAME.sha256"
           else
-            shasum -a 256 "dist/$ARCHIVE_NAME" > "dist/$ARCHIVE_NAME.sha256"
+            shasum -a 256 "$ARCHIVE_NAME" > "$ARCHIVE_NAME.sha256"
           fi
 
       - name: Package binary (Windows)
@@ -72,10 +83,9 @@ jobs:
           mkdir dist
           Compress-Archive -Path $BinPath -DestinationPath "dist/$ArchiveName"
           $Hash = Get-FileHash -Algorithm SHA256 "dist/$ArchiveName"
-          "$($Hash.Hash) *$ArchiveName" | Out-File -Encoding ascii -NoNewline "dist/$ArchiveName.sha256"
+          "$($Hash.Hash.ToLower())  $ArchiveName" | Out-File -Encoding ascii -NoNewline "dist/$ArchiveName.sha256"
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: sabreur-${{ matrix.target }}
           path: dist/
@@ -84,10 +94,7 @@ jobs:
     needs: build
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           path: dist/
           merge-multiple: true
@@ -96,9 +103,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/**/*.tar.xz
-            dist/**/*.zip
-            dist/**/*.sha256
-          tag_name: ${{ github.ref_name }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            dist/*.tar.xz
+            dist/*.zip
+            dist/*.sha256
+          generate_release_notes: true

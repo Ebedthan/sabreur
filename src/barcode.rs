@@ -192,15 +192,15 @@ fn hamming(a: &str, b: &str) -> usize {
 /// Pre-flight check: refuse to start a run whose registered barcodes are
 /// mathematically ambiguous at the given mismatch tolerance. Two
 /// barcodes A and B with pairwise Hamming distance d(A,B) <= 2*mismatch
-/// have at least one reachable sequence equidistant from both, some
+/// have at least one reachable sequence equidistant from both -- some
 /// read could tie between them no matter how the matcher breaks ties,
 /// because the ambiguity is in the barcode *design*, not the matching
 /// algorithm. The same triangle-inequality argument holds for edit
-/// (Levenshtein) distance, which is also a metric, but the metric used
+/// (Levenshtein) distance, which is also a metric -- but the metric used
 /// here MUST match the one the matcher will actually use: for two
 /// equal-length barcodes, edit distance can be far smaller than Hamming
-/// distance (e.g. "ACGTC" vs "CGTCA" differ at all 5 positions,
-/// Hamming distance 5, but are only a delete-and-append apart, edit
+/// distance (e.g. "ACGTC" vs "CGTCA" differ at all 5 positions --
+/// Hamming distance 5 -- but are only a delete-and-append apart -- edit
 /// distance 2). Using Hamming distance to pre-flight-check a barcode set
 /// that will actually be matched by edit distance would silently miss
 /// real ambiguity, so `use_edit_distance` selects the correct metric.
@@ -218,11 +218,7 @@ pub fn check_barcode_separation(
     } else {
         "base(s)"
     };
-    let flag_name = if use_edit_distance {
-        "--max-edits"
-    } else {
-        "--mismatch"
-    };
+    let flag_name = "--errors";
 
     for component_idx in 0..n_components {
         let mut seqs: Vec<&str> = table
@@ -245,8 +241,8 @@ pub fn check_barcode_separation(
                         "Barcode design is ambiguous at {} {}: barcodes '{}' and '{}' \
                          (barcode column {}) are only {} {} apart, so some read could tie \
                          between them. Lower {}, redesign these barcodes, or pass \
-                        ,allow-ambiguous-barcodes to proceed anyway (such reads will be routed \
-                         to the unknown/unmatched output).",
+                         `--allow-ambiguous-barcodes` to proceed anyway (such reads will be \
+                         routed to the unknown/unmatched output).",
                         flag_name,
                         tolerance,
                         seqs[i],
@@ -264,12 +260,12 @@ pub fn check_barcode_separation(
     Ok(())
 }
 
-// Tests
+// Tests -----------------------------------------------------------------------------
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // parse_barcode_table: valid shapes
+    // -- parse_barcode_table: valid shapes ---------------------------------
 
     #[test]
     fn test_parse_valid_se_single_index() {
@@ -336,7 +332,7 @@ mod tests {
         assert_eq!(table.samples[0].names[0], "readA");
     }
 
-    // parse_barcode_table: rejections
+    // -- parse_barcode_table: rejections ------------------------------------
 
     #[test]
     fn test_parse_empty_file_rejected() {
@@ -405,7 +401,7 @@ mod tests {
     #[test]
     fn test_parse_dual_index_allows_shared_component_across_different_pairs() {
         // barcode1 repeated is fine as long as the FULL (barcode1,
-        // barcode2) combination is unique, that's the whole point of
+        // barcode2) combination is unique -- that's the whole point of
         // combinatorial indexing.
         let content =
             "barcode1\tbarcode2\tsample1\nACCGTA\tTTGGCC\tsample1\nACCGTA\tAAAACC\tsample2\n";
@@ -420,7 +416,7 @@ mod tests {
         assert!(parse_barcode_table(content).is_err());
     }
 
-    // check_barcode_separation
+    // -- check_barcode_separation --------------------------------------------
 
     #[test]
     fn test_separation_ok_when_well_separated() {
@@ -473,10 +469,10 @@ mod tests {
     #[test]
     fn test_separation_edit_distance_catches_what_hamming_misses() {
         // "ACGTC" and "CGTCA" differ at all 5 positions under Hamming
-        // (distance 5, the Hamming check would wave this through at
-        //,mismatch 1, threshold 2) but are a delete-and-append apart
-        // under edit distance (distance 2, genuinely ambiguous at
-        //,max-edits 1, threshold 2). This is exactly why the
+        // (distance 5 -- the Hamming check would wave this through at
+        // --mismatch 1, threshold 2) but are a delete-and-append apart
+        // under edit distance (distance 2 -- genuinely ambiguous at
+        // --max-edits 1, threshold 2). This is exactly why the
         // separation check must use the SAME metric the matcher does.
         let content = "barcode1\tsample1\nACGTC\tsample1\nCGTCA\tsample2\n";
         let table = parse_barcode_table(content).unwrap();
@@ -488,7 +484,7 @@ mod tests {
     #[test]
     fn test_separation_edit_distance_respects_threshold() {
         // Two barcodes an edit distance of 4 apart must be accepted at
-        //,max-edits 1 (threshold 2).
+        // --max-edits 1 (threshold 2).
         let content = "barcode1\tsample1\nAAAAAAAA\tsample1\nTTTTTTTT\tsample2\n";
         let table = parse_barcode_table(content).unwrap();
         assert!(check_barcode_separation(&table, 1, true).is_ok());

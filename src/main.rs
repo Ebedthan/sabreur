@@ -21,6 +21,11 @@ mod matching;
 mod report;
 mod utils;
 
+/// `EX_CANTCREAT` from sysexits.h: a (user-specified) output path
+/// couldn't be created. Inlined rather than pulled in from a dependency
+/// for one constant used at a single call site.
+const EXIT_CANTCREAT: i32 = 73;
+
 fn main() -> anyhow::Result<()> {
     let start_time = Instant::now();
     let cli = Cli::parse();
@@ -28,7 +33,7 @@ fn main() -> anyhow::Result<()> {
     utils::setup_logging(cli.quiet)?; // Settting up logging
     let forward_format = utils::which_format(&cli.forward)?;
     let mut output_format = forward_format;
-    let mismatch = cli.mismatch;
+    let errors = cli.tolerance();
     let level = utils::to_niffler_level(cli.level);
 
     // Handle compression
@@ -88,12 +93,7 @@ fn main() -> anyhow::Result<()> {
              between two barcodes will be routed to the unknown/unmatched output."
         );
     } else {
-        let tolerance = if cli.long_read {
-            cli.max_edits
-        } else {
-            mismatch
-        };
-        barcode::check_barcode_separation(&table, tolerance, cli.long_read)
+        barcode::check_barcode_separation(&table, errors, cli.long_read)
             .with_context(|| format!("Invalid barcode file '{}'", cli.barcode))?;
     }
 
@@ -103,20 +103,20 @@ fn main() -> anyhow::Result<()> {
         info!(
             "Matching barcodes by edit distance (max {} edit(s)), searching both strands within \
              {} base(s) of either read end",
-            cli.max_edits, cli.search_window
+            errors, cli.search_window
         );
-    } else if mismatch != 0 {
-        warn!("Allowing up to {} mismatches", mismatch);
+    } else if errors != 0 {
+        warn!("Allowing up to {} mismatch(es) per barcode", errors);
     }
 
     // Output directory handling
     if cli.output.exists() {
         if !cli.force {
             error!(
-                "Output folder '{}' already exists. Use,force to overwrite.",
+                "Output folder '{}' already exists. Use `--force` to overwrite.",
                 cli.output.display()
             );
-            process::exit(exitcode::CANTCREAT);
+            process::exit(EXIT_CANTCREAT);
         }
 
         info!("Reusing directory {}", cli.output.display());
@@ -151,7 +151,7 @@ fn main() -> anyhow::Result<()> {
     // Single-end/long-read data writes one output file per sample (and
     // per shared bucket); paired-end data writes two (R1, R2), which may
     // each carry their own compression format when the user didn't
-    // force one with,format.
+    // force one with --format.
     let n_outputs = if is_pe { 2 } else { 1 };
     let mut reverse_format = output_format;
     if let Some(reverse_path) = &cli.reverse {
@@ -170,7 +170,7 @@ fn main() -> anyhow::Result<()> {
 
     // Build one Outputs (1 or 2 writers) per sample, in the same order as
     // `table.samples`, so a sample's index doubles as its position in
-    // this Vec, this is what lets the demux loops address a sample's
+    // this Vec -- this is what lets the demux loops address a sample's
     // files by the plain `usize` a MatchIndex match resolves to.
     let mut sample_outputs: Vec<demux::Outputs> = Vec::with_capacity(table.samples.len());
     for sample in &table.samples {
@@ -207,7 +207,7 @@ fn main() -> anyhow::Result<()> {
 
     let (unknown_outputs, unknown_paths) = build_bucket("unknown")?;
 
-    // The hopped bucket only exists for dual/combinatorial-index runs,
+    // The hopped bucket only exists for dual/combinatorial-index runs --
     // single-index data has one barcode component, which can't disagree
     // with itself, so a hop is structurally impossible there.
     let (hopped_outputs, hopped_paths) = if table.dual_index {
@@ -228,14 +228,11 @@ fn main() -> anyhow::Result<()> {
 
     // Main processing
     let (unk_count, hop_count) = if cli.long_read {
-        if cli.mismatch != 0 {
-            warn!("--mismatch is ignored in,long-read mode; use,max-edits instead");
-        }
         demux::longread_demux(
             &cli.forward,
             &index,
             &mut targets,
-            cli.max_edits,
+            errors,
             cli.search_window,
             &mut record_stats,
             &mut exact_stats,
@@ -246,7 +243,7 @@ fn main() -> anyhow::Result<()> {
             reverse_path,
             &index,
             &mut targets,
-            mismatch,
+            errors,
             &mut record_stats,
             &mut exact_stats,
         )?
@@ -255,7 +252,7 @@ fn main() -> anyhow::Result<()> {
             &cli.forward,
             &index,
             &mut targets,
-            mismatch,
+            errors,
             &mut record_stats,
             &mut exact_stats,
         )?
@@ -314,7 +311,7 @@ fn main() -> anyhow::Result<()> {
 
     // Structured run report: provenance for anything downstream that
     // reads this output later, independent of whether logs were kept.
-    // Best-effort, a failure to write it is a warning, not a reason to
+    // Best-effort -- a failure to write it is a warning, not a reason to
     // report the whole run as failed, since the demultiplexed output
     // itself is already complete and on disk at this point.
     let samples_report: Vec<report::SampleReport> = table
@@ -349,9 +346,8 @@ fn main() -> anyhow::Result<()> {
         },
         dual_index: table.dual_index,
         parameters: report::Parameters {
-            mismatch,
+            errors,
             long_read: cli.long_read,
-            max_edits: cli.max_edits,
             search_window: cli.search_window,
             allow_ambiguous_barcodes: cli.allow_ambiguous_barcodes,
         },

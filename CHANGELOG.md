@@ -6,7 +6,9 @@
 
 - Barcode file format: a tab-separated table with a header row (`barcode1`, `sample1`, optionally `barcode2`/`sample2`). Columns are identified by name, not by position or count. A v0.x barcode file needs a header row added.
 
-- Ambiguous barcode sets are now a hard error: if two registered barcodes are close enough that a read could tie between them at the chosen `--mismatch`/`--max-edits`, the run is refused. Use `--allow-ambiguous-barcodes` to opt out.
+- Ambiguous barcode sets are now a hard error: if two registered barcodes are close enough that a read could tie between them at the chosen `--errors`, the run is refused. Use `--allow-ambiguous-barcodes` to opt out.
+
+- `--mismatch` is replaced by `-e/--errors`, one tolerance option for both modes (default 0, or 2 with `--long-read`). `--max-edits` is removed and `--search-window` is renamed `--window`.
 
 ### Features
 
@@ -14,19 +16,21 @@
 
 - Index-hop detection: reads whose components match two different samples are written to a separate `hopped` output instead of being assigned or lost to `unknown`.
 
-- Long-read mode (`--long-read`, `--max-edits`, `--search-window`): indel-tolerant edit-distance matching, both strands, barcode searched near either read end.
+- Long-read mode (`--long-read`): indel-tolerant edit-distance matching, both strands, barcode searched near either read end. `--window` sets how far from the read ends to search (advanced, default 20).
 
 - Barcode-separation pre-flight check, using the same metric as the run (Hamming, or edit distance with `--long-read`).
 
 - Structured run report: `run_report.json` and `run_report.txt` with version, parameters, input file identity, per-sample exact/mismatched counts, unknown and hop counts, walltime.
 
+- `--format none` writes uncompressed output regardless of the input's compression.
+
 - Window-based barcode search internally (default behaviour unchanged: offset 0).
 
 ### Performance
 
-- Buffered output writes: uncompressed output previously issued about 9 write syscalls per record. Writers are now wrapped in a 256 KiB `BufWriter` (about 22× faster on 2M reads: 26.2 s to 1.2 s).
+- Buffered output writes: uncompressed output previously issued about 9 write syscalls per record. Writers are now wrapped in a 256 KiB `BufWriter` (about 22x faster on 2M reads: 26.2 s to 1.2 s).
 
-- Per-file compression threads: each compressed output file is compressed on its own thread (bounded channel, std only). About 2–2.5× faster wall time for gz, bz2, xz and zstd output on multi-core machines.
+- Per-file compression threads: each compressed output file is compressed on its own thread (bounded channel, std only). About 2-2.5x faster wall time for gz, bz2, xz and zstd output on multi-core machines.
 
 ### Bug Fixes
 
@@ -42,7 +46,9 @@
 
 - Per-sample counts in log and summary are reported by sample name, not barcode sequence.
 
-- `--mismatch` is ignored with a warning in `--long-read` mode.
+- Simpler help: `-h` shows the everyday options, `--help` adds `--level`, `--window` and `--allow-ambiguous-barcodes`.
+
+- Reworded the tool description.
 
 ## [0.4.1] - 2021-09-07
 

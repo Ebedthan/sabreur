@@ -8,7 +8,7 @@
 //! run's demultiplexed output. Captures what a later reader of the output
 //! would otherwise have to reconstruct from logs or guesswork: which
 //! sabreur version and parameters produced this output, which input files
-//! went in, and how many reads landed where, split by sample, and for
+//! went in, and how many reads landed where -- split by sample, and for
 //! each sample by whether every barcode component matched exactly or only
 //! within the allowed tolerance.
 
@@ -38,9 +38,8 @@ pub struct RunReport {
 
 #[derive(Debug, Serialize)]
 pub struct Parameters {
-    pub mismatch: u8,
+    pub errors: u8,
     pub long_read: bool,
-    pub max_edits: u8,
     pub search_window: usize,
     pub allow_ambiguous_barcodes: bool,
 }
@@ -95,7 +94,7 @@ impl RunReport {
     /// Render the human-readable summary (what `run_report.txt` holds).
     pub fn render_human(&self) -> String {
         let mut out = String::new();
-        out.push_str(&format!("{} v{} , run report\n", self.tool, self.version));
+        out.push_str(&format!("{} v{} run report\n", self.tool, self.version));
         out.push_str(&format!("generated: {}\n", self.generated_at));
         out.push_str(&format!(
             "mode: {}{}\n",
@@ -109,17 +108,12 @@ impl RunReport {
         out.push_str(&format!("walltime: {:.3}s\n\n", self.walltime_seconds));
 
         out.push_str("parameters:\n");
+        out.push_str(&format!("  errors:         {}\n", self.parameters.errors));
         if self.parameters.long_read {
             out.push_str(&format!(
-                "  max-edits:      {}\n",
-                self.parameters.max_edits
-            ));
-            out.push_str(&format!(
-                "  search-window:  {}\n",
+                "  window:         {}\n",
                 self.parameters.search_window
             ));
-        } else {
-            out.push_str(&format!("  mismatch:       {}\n", self.parameters.mismatch));
         }
         out.push_str(&format!(
             "  allow-ambiguous-barcodes: {}\n\n",
@@ -161,7 +155,7 @@ impl RunReport {
     /// Write both `run_report.json` and `run_report.txt` into `dir`
     /// (normally the run's output directory). Best-effort: a failure
     /// here is reported to the caller but should never be treated as
-    /// fatal to a run that otherwise completed , the demultiplexed
+    /// fatal to a run that otherwise completed -- the demultiplexed
     /// output is the primary deliverable, the report is provenance on
     /// top of it.
     pub fn write_to_dir(&self, dir: &Path) -> anyhow::Result<(PathBuf, PathBuf)> {
@@ -183,7 +177,7 @@ impl RunReport {
     }
 }
 
-// Tests
+// Tests -----------------------------------------------------------------------------
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,9 +190,8 @@ mod tests {
             mode: "single-end",
             dual_index: false,
             parameters: Parameters {
-                mismatch: 1,
+                errors: 1,
                 long_read: false,
-                max_edits: 2,
                 search_window: 20,
                 allow_ambiguous_barcodes: false,
             },
@@ -239,7 +232,7 @@ mod tests {
     #[test]
     fn test_file_identity_of_missing_file_has_no_size_or_mtime_but_keeps_path() {
         // A report must never fail to build just because an input path
-        // can no longer be stat'd by the time it's written , it should
+        // can no longer be stat'd by the time it's written -- it should
         // record what it can and leave the rest empty.
         let id = FileIdentity::of("tests/does_not_exist.tsv");
         assert_eq!(id.path, "tests/does_not_exist.tsv");

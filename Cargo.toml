@@ -3,7 +3,7 @@ name = "sabreur"
 version = "1.0.0"
 edition = "2021"
 authors = ["Anicet Ebou <anicet.ebou@gmail.com>"]
-description = "A general-purpose FASTA/FASTQ demultiplexer: single or dual/combinatorial indexes, short- or long-read, with index-hop detection and a barcode-design safety check."
+description = "Sort FASTA/FASTQ reads by barcode, from Illumina to Nanopore."
 license = "MIT"
 readme = "README.md"
 
@@ -13,7 +13,6 @@ clap = { version = "4", features = ["derive"] }
 log = "0.4"
 fern = { version = "0.6", features = ["colored"] }
 chrono = "0.4"
-exitcode = "1"
 niffler = "3"
 needletail = "0.6"
 serde = { version = "1", features = ["derive"] }
@@ -22,8 +21,3 @@ triple_accel = "0.4"
 
 [dev-dependencies]
 tempfile = "3"
-criterion = "0.5"
-
-[[bench]]
-name = "my_benchmark"
-harness = false

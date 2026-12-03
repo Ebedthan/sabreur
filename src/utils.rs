@@ -68,6 +68,7 @@ pub fn to_niffler_format(
         cli::CompressionFormat::Bz2 => Ok(niffler::send::compression::Format::Bzip),
         cli::CompressionFormat::Xz => Ok(niffler::send::compression::Format::Lzma),
         cli::CompressionFormat::Zst => Ok(niffler::send::compression::Format::Zstd),
+        cli::CompressionFormat::No => Ok(niffler::send::compression::Format::No),
     }
 }
 
@@ -99,7 +100,7 @@ pub fn to_niffler_level(int_level: u8) -> niffler::Level {
 }
 
 // Barcode matching (Hamming-window / strand-aware / tie policy) moved to
-// src/matching.rs (find_best_match). see its own test module for the
+// src/matching.rs (find_best_match); see its own test module for the
 // equivalent coverage plus the new window/strand capabilities.
 
 pub fn which_format(filename: &str) -> anyhow::Result<niffler::send::compression::Format> {
@@ -270,7 +271,7 @@ impl Drop for ThreadedWriter {
     }
 }
 
-// Tests
+// Tests -----------------------------------------------------------------------------
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,50 +286,6 @@ mod tests {
             ),
             PathBuf::from("path/file.gz")
         );
-    }
-
-    #[test]
-    fn test_threaded_writer_roundtrip_many_chunks_all_formats() {
-        use std::io::{Read, Write};
-        let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
-        for fmt in [
-            niffler::send::compression::Format::Gzip,
-            niffler::send::compression::Format::Bzip,
-            niffler::send::compression::Format::Zstd,
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("out");
-            {
-                let mut w = create_output_writer(&path, fmt, niffler::Level::One).unwrap();
-                for piece in data.chunks(7777) {
-                    w.write_all(piece).unwrap();
-                }
-                w.flush().unwrap();
-            }
-            let (mut r, got) = niffler::send::from_path(&path).unwrap();
-            assert_eq!(got, fmt);
-            let mut out = Vec::new();
-            r.read_to_end(&mut out).unwrap();
-            assert!(out == data, "roundtrip mismatch for {:?}", fmt);
-        }
-    }
-
-    #[test]
-    fn test_threaded_writer_reports_worker_write_error() {
-        use std::io::Write;
-        struct Failing;
-        impl Write for Failing {
-            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-                Err(io::Error::new(io::ErrorKind::Other, "disk full"))
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-        let mut w = ThreadedWriter::new(Box::new(Failing));
-        w.write_all(&vec![0u8; 300_000]).unwrap();
-        let err = w.flush().unwrap_err();
-        assert!(err.to_string().contains("disk full"));
     }
 
     #[test]
@@ -416,7 +373,7 @@ mod tests {
     // (parse_barcode_table / check_barcode_separation); see its own test
     // module for the equivalent coverage under the new schema.
 
-    // create_output_writer
+    // -- create_output_writer ---------------------------------------------
 
     #[test]
     fn test_create_output_writer_roundtrip_uncompressed() {
@@ -465,5 +422,49 @@ mod tests {
             niffler::send::sniff(Box::new(io::BufReader::new(File::open(&path).unwrap())))
                 .expect("sniff failed");
         assert_eq!(format, niffler::send::compression::Format::Gzip);
+    }
+
+    #[test]
+    fn test_threaded_writer_roundtrip_many_chunks_all_formats() {
+        use std::io::{Read, Write};
+        let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        for fmt in [
+            niffler::send::compression::Format::Gzip,
+            niffler::send::compression::Format::Bzip,
+            niffler::send::compression::Format::Zstd,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("out");
+            {
+                let mut w = create_output_writer(&path, fmt, niffler::Level::One).unwrap();
+                for piece in data.chunks(7777) {
+                    w.write_all(piece).unwrap();
+                }
+                w.flush().unwrap();
+            }
+            let (mut r, got) = niffler::send::from_path(&path).unwrap();
+            assert_eq!(got, fmt);
+            let mut out = Vec::new();
+            r.read_to_end(&mut out).unwrap();
+            assert!(out == data, "roundtrip mismatch for {:?}", fmt);
+        }
+    }
+
+    #[test]
+    fn test_threaded_writer_reports_worker_write_error() {
+        use std::io::Write;
+        struct Failing;
+        impl Write for Failing {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::Other, "disk full"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut w = ThreadedWriter::new(Box::new(Failing));
+        w.write_all(&vec![0u8; 300_000]).unwrap();
+        let err = w.flush().unwrap_err();
+        assert!(err.to_string().contains("disk full"));
     }
 }

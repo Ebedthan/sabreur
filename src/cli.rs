@@ -12,29 +12,26 @@ use std::path::PathBuf;
     author = "Anicet Ebou, anicet.ebou@gmail.com",
     version,
     about,
-    long_about = "sabreur demultiplexes FASTA/FASTQ reads by barcode: Illumina-style short \
-                  reads (single-end or paired-end) and Oxford Nanopore/PacBio long reads, \
-                  single or dual/combinatorial indexes, all from one binary.\n\n\
-                  Give it a barcode file (see,help on the BARCODE argument for its format) \
-                  and one or two read files. Before demultiplexing anything, it checks that \
-                  the registered barcodes are far enough apart to be reliably told apart at \
-                  the chosen tolerance, and refuses to run otherwise, a barcode-design \
-                  mistake caught up front beats a silently corrupted run.",
-    override_usage = "sabreur [options] <BARCODE> <FORWARD FILE> [<REVERSE FILE>]",
-    after_help = "Note: `sabreur -h` prints a short and concise overview while `sabreur,help` gives all details."
+    long_about = "Sort FASTA/FASTQ reads by barcode, from Illumina to Nanopore.\n\n\
+                  Single or dual (combinatorial) indexes, single-end or paired-end, short or \
+                  long reads: one binary, one barcode file. Before touching any read, sabreur \
+                  checks that your barcodes can be told apart at the chosen tolerance, and \
+                  refuses to run if they cannot. Every run writes a report (run_report.json \
+                  and run_report.txt) next to the output.",
+    override_usage = "sabreur [OPTIONS] <BARCODES> <R1> [R2]"
 )]
 pub struct Cli {
-    /// Input barcode file (tab-separated, with a header row)
+    /// Barcode file (tab-separated, with a header row)
     #[arg(
-        value_name = "BARCODE",
+        value_name = "BARCODES",
         value_parser = is_file,
         long_help = "Tab-separated barcode file with a header row. Column *names* (not \
                      position or count) decide the file's shape:\n  \
-                     barcode1   required, the (first) barcode sequence\n  \
-                     sample1    required, the sample name / output file name\n  \
-                     barcode2   optional, a second barcode component; its presence turns \
+                     barcode1   required: the (first) barcode sequence\n  \
+                     sample1    required: the sample name / output file name\n  \
+                     barcode2   optional: a second barcode component; its presence turns \
                      on dual/combinatorial-index mode\n  \
-                     sample2    optional, a second output name; its presence turns on \
+                     sample2    optional: a second output name; its presence turns on \
                      paired-end mode\n\n\
                      Example (single-index, paired-end):\n  \
                      barcode1\\tsample1\\tsample2\n  \
@@ -46,62 +43,70 @@ pub struct Cli {
     )]
     pub barcode: String,
 
-    /// Input forward fastx file
-    #[arg(value_name = "FORWARD", value_parser = is_file)]
+    /// Reads (FASTA/FASTQ, plain or compressed)
+    #[arg(value_name = "R1", value_parser = is_file)]
     pub forward: String,
 
-    /// Input reverse fastx file (optional)
-    #[arg(value_name = "REVERSE", value_parser = is_file)]
+    /// Reverse reads, for paired-end runs
+    #[arg(value_name = "R2", value_parser = is_file)]
     pub reverse: Option<String>,
 
-    /// Maximum number of mismatches
-    #[arg(short, long, default_value_t = 0)]
-    pub mismatch: u8,
+    /// Errors allowed per barcode [default: 0, or 2 in long-read mode]
+    ///
+    /// Short reads: substitutions only (Hamming distance). In long-read mode (`--long-read`):
+    /// substitutions, insertions and deletions (edit distance).
+    #[arg(short, long, value_name = "N")]
+    pub errors: Option<u8>,
 
     /// Output directory
     #[arg(short, long, default_value = "sabreur_out")]
     pub output: PathBuf,
 
-    /// Output files compression format
-    #[arg(short, long, value_enum, hide_possible_values = true)]
+    /// Output compression [default: same as input]
+    #[arg(short, long, value_enum, value_name = "FMT")]
     pub format: Option<CompressionFormat>,
 
     /// Compression level (1-9)
-    #[arg(short, long, default_value_t = 1, hide_possible_values = true)]
+    #[arg(
+        short,
+        long,
+        default_value_t = 1,
+        hide_possible_values = true,
+        hide_short_help = true
+    )]
     pub level: u8,
 
-    /// Force reuse of output directory
+    /// Reuse the output directory if it exists
     #[arg(long, action = clap::ArgAction::SetTrue)]
     pub force: bool,
 
     /// Skip the barcode-separation safety check
     ///
     /// Proceed even if two registered barcodes are too close together to
-    /// be reliably distinguished at the chosen tolerance (--mismatch, or
-    ///,max-edits in,long-read mode); normally a hard error. Reads
-    /// that tie between two barcodes are routed to the unknown/unmatched
-    /// output either way.
-    #[arg(long, action = clap::ArgAction::SetTrue)]
+    /// be reliably distinguished at the chosen tolerance (--errors);
+    /// normally a hard error. Reads that tie between two barcodes are
+    /// routed to the unknown/unmatched output either way.
+    #[arg(long, action = clap::ArgAction::SetTrue, hide_short_help = true)]
     pub allow_ambiguous_barcodes: bool,
 
-    /// Treat input as long reads (Oxford Nanopore, PacBio)
+    /// Long reads (Nanopore, PacBio): allow indels, search both strands
     ///
-    /// Match barcodes by indel-tolerant edit distance instead of Hamming
-    /// distance, search both strands, and look for the barcode near
-    /// either end of the read. Single-end only (long-read platforms
-    /// aren't paired-end), so a reverse file may not be given alongside
-    /// this flag.
+    /// Matches barcodes by edit distance instead of Hamming distance,
+    /// searches both strands, and looks for the barcode near either end
+    /// of the read. Single-end only, so no reverse file may be given.
     #[arg(long, action = clap::ArgAction::SetTrue)]
     pub long_read: bool,
 
-    /// Maximum edit distance (substitutions + insertions + deletions)
-    /// allowed when matching barcodes in,long-read mode
-    #[arg(long, default_value_t = 2)]
-    pub max_edits: u8,
-
-    /// How many bases of drift to tolerate when searching for a barcode
-    /// near either end of a long read, in,long-read mode
-    #[arg(long, default_value_t = 20)]
+    /// Bases from each read end searched for a barcode (--long-read)
+    ///
+    /// Raise it if your kit places the barcode further from the read end,
+    /// for example after an adapter. Larger windows are slower.
+    #[arg(
+        long = "window",
+        value_name = "BASES",
+        default_value_t = 20,
+        hide_short_help = true
+    )]
     pub search_window: usize,
 
     /// Decrease program verbosity
@@ -115,6 +120,17 @@ pub enum CompressionFormat {
     Xz,
     Bz2,
     Zst,
+    /// Uncompressed output
+    #[value(name = "none")]
+    No,
+}
+
+impl Cli {
+    /// Errors allowed per barcode: the user's choice, else 0 for short
+    /// reads and 2 for long reads.
+    pub fn tolerance(&self) -> u8 {
+        self.errors.unwrap_or(if self.long_read { 2 } else { 0 })
+    }
 }
 
 fn is_file(s: &str) -> Result<String, String> {
