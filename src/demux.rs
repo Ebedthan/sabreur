@@ -125,6 +125,7 @@ fn is_exact_match(matched: &[Option<(&[u8], u8)>]) -> bool {
 /// Write `data` into the right destination(s) for `assignment`, and bump
 /// the matching counter. `data` is a slice of exactly 1 (single-end/
 /// long-read) or 2 (paired-end) records.
+#[allow(clippy::too_many_arguments)]
 fn route(
     assignment: Assignment,
     is_exact: bool,

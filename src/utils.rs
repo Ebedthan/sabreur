@@ -99,7 +99,7 @@ pub fn to_niffler_level(int_level: u8) -> niffler::Level {
 }
 
 // Barcode matching (Hamming-window / strand-aware / tie policy) moved to
-// src/matching.rs (find_best_match); see its own test module for the
+// src/matching.rs (find_best_match). see its own test module for the
 // equivalent coverage plus the new window/strand capabilities.
 
 pub fn which_format(filename: &str) -> anyhow::Result<niffler::send::compression::Format> {
@@ -152,10 +152,122 @@ pub fn create_output_writer(
         .append(true)
         .open(path)?;
     let inner = niffler::send::get_writer(Box::new(file), compression, level)?;
-    Ok(Box::new(std::io::BufWriter::with_capacity(
-        256 * 1024,
-        inner,
-    )))
+    if compression == niffler::send::compression::Format::No {
+        // Nothing to compress: a plain buffer is all that is needed.
+        Ok(Box::new(std::io::BufWriter::with_capacity(
+            256 * 1024,
+            inner,
+        )))
+    } else {
+        Ok(Box::new(ThreadedWriter::new(inner)))
+    }
+}
+
+const CHUNK_SIZE: usize = 256 * 1024;
+const CHANNEL_CAPACITY: usize = 4;
+
+enum Msg {
+    Data(Vec<u8>),
+    Flush(std::sync::mpsc::SyncSender<io::Result<()>>),
+}
+
+/// Moves the (CPU-heavy) compression of one output file onto its own
+/// thread. Bytes written here are batched into chunks and handed over a
+/// bounded channel, so at most CHANNEL_CAPACITY + 1 chunks per output are
+/// in flight and memory stays bounded. Dropping the writer closes the
+/// channel and joins the thread, which drops the inner encoder and so
+/// finalizes the compressed stream.
+pub struct ThreadedWriter {
+    buf: Vec<u8>,
+    tx: Option<std::sync::mpsc::SyncSender<Msg>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+    error: std::sync::Arc<std::sync::Mutex<Option<io::Error>>>,
+}
+
+impl ThreadedWriter {
+    pub fn new(mut inner: Box<dyn io::Write + Send + 'static>) -> Self {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Msg>(CHANNEL_CAPACITY);
+        let error = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let worker_error = std::sync::Arc::clone(&error);
+        let handle = std::thread::spawn(move || {
+            for msg in rx {
+                let res = match msg {
+                    Msg::Data(chunk) => inner.write_all(&chunk),
+                    Msg::Flush(ack) => {
+                        let res = inner.flush();
+                        let _ = ack.send(match &res {
+                            Ok(()) => Ok(()),
+                            Err(e) => Err(io::Error::new(e.kind(), e.to_string())),
+                        });
+                        res
+                    }
+                };
+                if let Err(e) = res {
+                    *worker_error.lock().unwrap() = Some(e);
+                    return; // dropping rx makes the producer's next send fail
+                }
+            }
+            // Channel closed: `inner` is dropped here, finalizing the stream.
+        });
+        ThreadedWriter {
+            buf: Vec::with_capacity(CHUNK_SIZE),
+            tx: Some(tx),
+            handle: Some(handle),
+            error,
+        }
+    }
+
+    fn worker_error(&self) -> io::Error {
+        match self.error.lock().unwrap().take() {
+            Some(e) => e,
+            None => io::Error::new(io::ErrorKind::BrokenPipe, "compression thread stopped"),
+        }
+    }
+
+    fn send(&mut self, msg: Msg) -> io::Result<()> {
+        match &self.tx {
+            Some(tx) if tx.send(msg).is_ok() => Ok(()),
+            _ => Err(self.worker_error()),
+        }
+    }
+
+    fn send_buffered(&mut self) -> io::Result<()> {
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        let chunk = std::mem::replace(&mut self.buf, Vec::with_capacity(CHUNK_SIZE));
+        self.send(Msg::Data(chunk))
+    }
+}
+
+impl io::Write for ThreadedWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.buf.extend_from_slice(data);
+        if self.buf.len() >= CHUNK_SIZE {
+            self.send_buffered()?;
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.send_buffered()?;
+        let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+        self.send(Msg::Flush(ack_tx))?;
+        match ack_rx.recv() {
+            Ok(res) => res,
+            Err(_) => Err(self.worker_error()),
+        }
+    }
+}
+
+impl Drop for ThreadedWriter {
+    fn drop(&mut self) {
+        let _ = self.send_buffered();
+        drop(self.tx.take()); // close the channel so the worker finishes
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 // Tests
@@ -173,6 +285,50 @@ mod tests {
             ),
             PathBuf::from("path/file.gz")
         );
+    }
+
+    #[test]
+    fn test_threaded_writer_roundtrip_many_chunks_all_formats() {
+        use std::io::{Read, Write};
+        let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        for fmt in [
+            niffler::send::compression::Format::Gzip,
+            niffler::send::compression::Format::Bzip,
+            niffler::send::compression::Format::Zstd,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("out");
+            {
+                let mut w = create_output_writer(&path, fmt, niffler::Level::One).unwrap();
+                for piece in data.chunks(7777) {
+                    w.write_all(piece).unwrap();
+                }
+                w.flush().unwrap();
+            }
+            let (mut r, got) = niffler::send::from_path(&path).unwrap();
+            assert_eq!(got, fmt);
+            let mut out = Vec::new();
+            r.read_to_end(&mut out).unwrap();
+            assert!(out == data, "roundtrip mismatch for {:?}", fmt);
+        }
+    }
+
+    #[test]
+    fn test_threaded_writer_reports_worker_write_error() {
+        use std::io::Write;
+        struct Failing;
+        impl Write for Failing {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::Other, "disk full"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut w = ThreadedWriter::new(Box::new(Failing));
+        w.write_all(&vec![0u8; 300_000]).unwrap();
+        let err = w.flush().unwrap_err();
+        assert!(err.to_string().contains("disk full"));
     }
 
     #[test]

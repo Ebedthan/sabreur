@@ -1,5 +1,48 @@
 # Changelog
-All notable changes to this project will be documented in this file.
+
+## [1.0.0] - 2026-12-03
+
+### Breaking Changes
+
+- Barcode file format: a tab-separated table with a header row (`barcode1`, `sample1`, optionally `barcode2`/`sample2`). Columns are identified by name, not by position or count. A v0.x barcode file needs a header row added.
+
+- Ambiguous barcode sets are now a hard error: if two registered barcodes are close enough that a read could tie between them at the chosen `--mismatch`/`--max-edits`, the run is refused. Use `--allow-ambiguous-barcodes` to opt out.
+
+### Features
+
+- Dual/combinatorial-index demultiplexing: a sample can be defined by two barcode components (e.g. i7 + i5), and is only assigned when both resolve to its registered combination.
+
+- Index-hop detection: reads whose components match two different samples are written to a separate `hopped` output instead of being assigned or lost to `unknown`.
+
+- Long-read mode (`--long-read`, `--max-edits`, `--search-window`): indel-tolerant edit-distance matching, both strands, barcode searched near either read end.
+
+- Barcode-separation pre-flight check, using the same metric as the run (Hamming, or edit distance with `--long-read`).
+
+- Structured run report: `run_report.json` and `run_report.txt` with version, parameters, input file identity, per-sample exact/mismatched counts, unknown and hop counts, walltime.
+
+- Window-based barcode search internally (default behaviour unchanged: offset 0).
+
+### Performance
+
+- Buffered output writes: uncompressed output previously issued about 9 write syscalls per record. Writers are now wrapped in a 256 KiB `BufWriter` (about 22× faster on 2M reads: 26.2 s to 1.2 s).
+
+- Per-file compression threads: each compressed output file is compressed on its own thread (bounded channel, std only). About 2–2.5× faster wall time for gz, bz2, xz and zstd output on multi-core machines.
+
+### Bug Fixes
+
+- Paired-end reads are now assigned once per pair and written to both outputs, so R1/R2 can no longer end up in different files.
+
+- Reads shorter than the barcode no longer cause a panic.
+
+- Barcode matching is deterministic; ties are reported as no match rather than decided by iteration order.
+
+- Fix per-record writer creation/open overhead in the output path.
+
+### Changed
+
+- Per-sample counts in log and summary are reported by sample name, not barcode sequence.
+
+- `--mismatch` is ignored with a warning in `--long-read` mode.
 
 ## [0.4.1] - 2021-09-07
 
