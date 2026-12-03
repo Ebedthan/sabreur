@@ -271,7 +271,7 @@ impl Drop for ThreadedWriter {
     }
 }
 
-// Tests -----------------------------------------------------------------------------
+// Tests
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,7 +373,7 @@ mod tests {
     // (parse_barcode_table / check_barcode_separation); see its own test
     // module for the equivalent coverage under the new schema.
 
-    // -- create_output_writer ---------------------------------------------
+    // create_output_writer
 
     #[test]
     fn test_create_output_writer_roundtrip_uncompressed() {
@@ -456,7 +456,7 @@ mod tests {
         struct Failing;
         impl Write for Failing {
             fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-                Err(io::Error::new(io::ErrorKind::Other, "disk full"))
+                Err(io::Error::other("disk full"))
             }
             fn flush(&mut self) -> io::Result<()> {
                 Ok(())
