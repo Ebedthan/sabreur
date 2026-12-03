@@ -14,6 +14,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-blue?style=flat"></a>
 </p>
 
+----
 
 ```sh
 sabreur barcodes.tsv reads.fastq.gz
