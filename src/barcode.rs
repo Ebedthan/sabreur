@@ -48,6 +48,7 @@ pub struct BarcodeTable {
 ///   - "barcode1" (required), "sample1" (required)
 ///   - "barcode2" (optional) -> dual/combinatorial-index mode
 ///   - "sample2"  (optional) -> paired-end mode
+///
 /// Every data row must have the same number of tab-separated fields as
 /// the header, in the same column order.
 pub fn parse_barcode_table(content: &str) -> anyhow::Result<BarcodeTable> {
@@ -244,7 +245,7 @@ pub fn check_barcode_separation(
                         "Barcode design is ambiguous at {} {}: barcodes '{}' and '{}' \
                          (barcode column {}) are only {} {} apart, so some read could tie \
                          between them. Lower {}, redesign these barcodes, or pass \
-                         --allow-ambiguous-barcodes to proceed anyway (such reads will be routed \
+                        ,allow-ambiguous-barcodes to proceed anyway (such reads will be routed \
                          to the unknown/unmatched output).",
                         flag_name,
                         tolerance,
@@ -327,7 +328,7 @@ mod tests {
 
     #[test]
     fn test_parse_header_column_order_independent() {
-        // sample1 declared before barcode1 in the header. parsing must
+        // sample1 declared before barcode1 in the header; parsing must
         // still find the right value for each by name, not position.
         let content = "sample1\tbarcode1\nreadA\tACCGTA\n";
         let table = parse_barcode_table(content).unwrap();
@@ -404,7 +405,7 @@ mod tests {
     #[test]
     fn test_parse_dual_index_allows_shared_component_across_different_pairs() {
         // barcode1 repeated is fine as long as the FULL (barcode1,
-        // barcode2) combination is unique -- that's the whole point of
+        // barcode2) combination is unique, that's the whole point of
         // combinatorial indexing.
         let content =
             "barcode1\tbarcode2\tsample1\nACCGTA\tTTGGCC\tsample1\nACCGTA\tAAAACC\tsample2\n";
@@ -472,10 +473,10 @@ mod tests {
     #[test]
     fn test_separation_edit_distance_catches_what_hamming_misses() {
         // "ACGTC" and "CGTCA" differ at all 5 positions under Hamming
-        // (distance 5 -- the Hamming check would wave this through at
-        // --mismatch 1, threshold 2) but are a delete-and-append apart
-        // under edit distance (distance 2 -- genuinely ambiguous at
-        // --max-edits 1, threshold 2). This is exactly why the
+        // (distance 5, the Hamming check would wave this through at
+        //,mismatch 1, threshold 2) but are a delete-and-append apart
+        // under edit distance (distance 2, genuinely ambiguous at
+        //,max-edits 1, threshold 2). This is exactly why the
         // separation check must use the SAME metric the matcher does.
         let content = "barcode1\tsample1\nACGTC\tsample1\nCGTCA\tsample2\n";
         let table = parse_barcode_table(content).unwrap();
@@ -487,7 +488,7 @@ mod tests {
     #[test]
     fn test_separation_edit_distance_respects_threshold() {
         // Two barcodes an edit distance of 4 apart must be accepted at
-        // --max-edits 1 (threshold 2).
+        //,max-edits 1 (threshold 2).
         let content = "barcode1\tsample1\nAAAAAAAA\tsample1\nTTTTTTTT\tsample2\n";
         let table = parse_barcode_table(content).unwrap();
         assert!(check_barcode_separation(&table, 1, true).is_ok());

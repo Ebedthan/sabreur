@@ -151,11 +151,11 @@ pub fn create_output_writer(
         .create(true)
         .append(true)
         .open(path)?;
-    Ok(niffler::send::get_writer(
-        Box::new(file),
-        compression,
-        level,
-    )?)
+    let inner = niffler::send::get_writer(Box::new(file), compression, level)?;
+    Ok(Box::new(std::io::BufWriter::with_capacity(
+        256 * 1024,
+        inner,
+    )))
 }
 
 // Tests

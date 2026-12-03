@@ -18,6 +18,7 @@ mod barcode;
 mod cli;
 mod demux;
 mod matching;
+mod report;
 mod utils;
 
 fn main() -> anyhow::Result<()> {
@@ -66,19 +67,6 @@ fn main() -> anyhow::Result<()> {
     let table = barcode::parse_barcode_table(&barcode_content)
         .with_context(|| format!("Invalid barcode file '{}'", cli.barcode))?;
 
-    // Dual/combinatorial-index barcode files are accepted by the parser
-    // (so they can be validated up front) but the demux engine that
-    // understands a second barcode component doesn't exist yet, that's
-    // a later milestone. Fail clearly now rather than silently ignoring
-    // the second component.
-    if table.dual_index {
-        return Err(anyhow!(
-            "Barcode file '{}' declares a 'barcode2' column (dual/combinatorial-index mode), \
-             which this build of sabreur does not yet demultiplex. Use a single-index barcode \
-             file (barcode1 column only) for now.",
-            cli.barcode
-        ));
-    }
     if table.paired != is_pe {
         return Err(anyhow!(
             "Barcode file '{}' is set up for {} mode ('sample2' column {}), but the command \
@@ -109,8 +97,7 @@ fn main() -> anyhow::Result<()> {
             .with_context(|| format!("Invalid barcode file '{}'", cli.barcode))?;
     }
 
-    let mut barcode_info: demux::Barcode = HashMap::new();
-    let mut record_stats: HashMap<&[u8], u32> = HashMap::new();
+    let mut record_stats: HashMap<usize, u32> = HashMap::new();
 
     if cli.long_read {
         info!(
@@ -126,7 +113,7 @@ fn main() -> anyhow::Result<()> {
     if cli.output.exists() {
         if !cli.force {
             error!(
-                "Output folder '{}' already exists. Use --force to overwrite.",
+                "Output folder '{}' already exists. Use,force to overwrite.",
                 cli.output.display()
             );
             process::exit(exitcode::CANTCREAT);
@@ -161,118 +148,239 @@ fn main() -> anyhow::Result<()> {
             utils::create_output_writer(&path, format, level)
         };
 
-    // Main processing
+    // Single-end/long-read data writes one output file per sample (and
+    // per shared bucket); paired-end data writes two (R1, R2), which may
+    // each carry their own compression format when the user didn't
+    // force one with,format.
+    let n_outputs = if is_pe { 2 } else { 1 };
+    let mut reverse_format = output_format;
     if let Some(reverse_path) = &cli.reverse {
-        let mut reverse_format = utils::which_format(reverse_path)?;
+        reverse_format = utils::which_format(reverse_path)?;
         if output_format != niffler::send::compression::Format::No {
             reverse_format = output_format;
         }
-
-        for sample in &table.samples {
-            let forward_writer = create_writer(&sample.names[0], output_format)?;
-            let reverse_writer = create_writer(&sample.names[1], reverse_format)?;
-            barcode_info.insert(
-                sample.components[0].seq.as_bytes(),
-                vec![forward_writer, reverse_writer],
-            );
-        }
-
-        let unknown_fwd_path =
-            utils::create_relpath_from(&cli.output, "unknown_R1.fa", output_format);
-        let unknown_rev_path =
-            utils::create_relpath_from(&cli.output, "unknown_R2.fa", reverse_format);
-        let unknown_fwd = utils::create_output_writer(&unknown_fwd_path, output_format, level)?;
-        let unknown_rev = utils::create_output_writer(&unknown_rev_path, reverse_format, level)?;
-        barcode_info.insert(b"XXX", vec![unknown_fwd, unknown_rev]);
-
-        let (stats, unk_status) = demux::pe_demux(
-            &cli.forward,
-            reverse_path,
-            &mut barcode_info,
-            mismatch,
-            &mut record_stats,
-        )?;
-
-        if !cli.quiet {
-            for (barcode, count) in stats {
-                info!(
-                    "{} records found for barcode {}",
-                    count,
-                    String::from_utf8_lossy(barcode)
-                );
-            }
-        }
-
-        // Flush every writer now, before deciding which (if any) unknown
-        // files to delete. Writers are held open for the whole run for
-        // performance, so nothing is guaranteed to be fully on disk until
-        // this point.
-        for files in barcode_info.values_mut() {
-            for writer in files.iter_mut() {
-                writer.flush().context("Failed to flush an output file")?;
-            }
-        }
-
-        match unk_status.as_str() {
-            "truetrue" => {
-                fs::remove_file(&unknown_fwd_path)?;
-                fs::remove_file(&unknown_rev_path)?;
-            }
-            "truefalse" => fs::remove_file(&unknown_fwd_path)?,
-            "falsetrue" => fs::remove_file(&unknown_rev_path)?,
-            _ => {}
-        }
-    } else {
-        for sample in &table.samples {
-            let writer = create_writer(&sample.names[0], output_format)?;
-            barcode_info.insert(sample.components[0].seq.as_bytes(), vec![writer]);
-        }
-
-        let unknown_path = utils::create_relpath_from(&cli.output, "unknown.fa", output_format);
-        let future_unk = unknown_path.clone();
-        let unknown_writer = utils::create_output_writer(&unknown_path, output_format, level)?;
-        barcode_info.insert(b"XXX", vec![unknown_writer]);
-
-        let (stats, unk_empty) = if cli.long_read {
-            if cli.mismatch != 0 {
-                warn!("--mismatch is ignored in --long-read mode; use --max-edits instead");
-            }
-            demux::longread_demux(
-                &cli.forward,
-                &mut barcode_info,
-                cli.max_edits,
-                cli.search_window,
-                &mut record_stats,
-            )?
+    }
+    let format_for_slot = |slot: usize| {
+        if slot == 0 {
+            output_format
         } else {
-            demux::se_demux(&cli.forward, &mut barcode_info, mismatch, &mut record_stats)?
+            reverse_format
+        }
+    };
+
+    // Build one Outputs (1 or 2 writers) per sample, in the same order as
+    // `table.samples`, so a sample's index doubles as its position in
+    // this Vec, this is what lets the demux loops address a sample's
+    // files by the plain `usize` a MatchIndex match resolves to.
+    let mut sample_outputs: Vec<demux::Outputs> = Vec::with_capacity(table.samples.len());
+    for sample in &table.samples {
+        let mut writers = Vec::with_capacity(n_outputs);
+        for (slot, _) in sample.names.iter().enumerate().take(n_outputs) {
+            writers.push(create_writer(&sample.names[slot], format_for_slot(slot))?);
+        }
+        sample_outputs.push(writers);
+    }
+
+    // Build a shared bucket's output file(s) (unknown, or hopped) under a
+    // given base name, returning both the writers and the paths (the
+    // paths are needed afterward to delete an empty bucket's files).
+    let build_bucket =
+        |base_name: &str| -> anyhow::Result<(demux::Outputs, Vec<std::path::PathBuf>)> {
+            let mut writers = Vec::with_capacity(n_outputs);
+            let mut paths = Vec::with_capacity(n_outputs);
+            for slot in 0..n_outputs {
+                let name = if is_pe {
+                    format!("{base_name}_R{}.fa", slot + 1)
+                } else {
+                    format!("{base_name}.fa")
+                };
+                let path = utils::create_relpath_from(&cli.output, &name, format_for_slot(slot));
+                writers.push(utils::create_output_writer(
+                    &path,
+                    format_for_slot(slot),
+                    level,
+                )?);
+                paths.push(path);
+            }
+            Ok((writers, paths))
         };
 
-        if !cli.quiet {
-            for (barcode, count) in stats {
+    let (unknown_outputs, unknown_paths) = build_bucket("unknown")?;
+
+    // The hopped bucket only exists for dual/combinatorial-index runs,
+    // single-index data has one barcode component, which can't disagree
+    // with itself, so a hop is structurally impossible there.
+    let (hopped_outputs, hopped_paths) = if table.dual_index {
+        let (outputs, paths) = build_bucket("hopped")?;
+        (Some(outputs), paths)
+    } else {
+        (None, Vec::new())
+    };
+
+    let mut targets = demux::DemuxTargets {
+        samples: sample_outputs,
+        unknown: unknown_outputs,
+        hopped: hopped_outputs,
+    };
+
+    let index = demux::MatchIndex::build(&table)?;
+    let mut exact_stats: HashMap<usize, u32> = HashMap::new();
+
+    // Main processing
+    let (unk_count, hop_count) = if cli.long_read {
+        if cli.mismatch != 0 {
+            warn!("--mismatch is ignored in,long-read mode; use,max-edits instead");
+        }
+        demux::longread_demux(
+            &cli.forward,
+            &index,
+            &mut targets,
+            cli.max_edits,
+            cli.search_window,
+            &mut record_stats,
+            &mut exact_stats,
+        )?
+    } else if let Some(reverse_path) = &cli.reverse {
+        demux::pe_demux(
+            &cli.forward,
+            reverse_path,
+            &index,
+            &mut targets,
+            mismatch,
+            &mut record_stats,
+            &mut exact_stats,
+        )?
+    } else {
+        demux::se_demux(
+            &cli.forward,
+            &index,
+            &mut targets,
+            mismatch,
+            &mut record_stats,
+            &mut exact_stats,
+        )?
+    };
+
+    if !cli.quiet {
+        for (idx, sample) in table.samples.iter().enumerate() {
+            if let Some(&count) = record_stats.get(&idx) {
                 info!(
-                    "{} records found for barcode {}",
+                    "{} records found for sample {}",
                     count,
-                    String::from_utf8_lossy(barcode)
+                    sample.names.join("/")
                 );
             }
         }
-
-        // Flush every writer now that all records have been written. See
-        // the equivalent comment in the paired-end branch above.
-        for files in barcode_info.values_mut() {
-            for writer in files.iter_mut() {
-                writer.flush().context("Failed to flush an output file")?;
-            }
+        if unk_count > 0 {
+            info!("{} records routed to unknown/unmatched", unk_count);
         }
-
-        if unk_empty {
-            fs::remove_file(future_unk)?;
+        if hop_count > 0 {
+            warn!(
+                "{} records flagged as index hops (each barcode component matched \
+                 unambiguously, but to parts of two different samples)",
+                hop_count
+            );
         }
     }
 
+    // Flush every writer now, before deciding which (if any) shared-bucket
+    // files to delete. Writers are held open for the whole run for
+    // performance, so nothing is guaranteed to be fully on disk until
+    // this point.
+    for outputs in targets.samples.iter_mut() {
+        for writer in outputs.iter_mut() {
+            writer.flush().context("Failed to flush an output file")?;
+        }
+    }
+    for writer in targets.unknown.iter_mut() {
+        writer.flush().context("Failed to flush an output file")?;
+    }
+    for writer in targets.hopped.iter_mut().flatten() {
+        writer.flush().context("Failed to flush an output file")?;
+    }
+
+    if unk_count == 0 {
+        for path in &unknown_paths {
+            fs::remove_file(path)?;
+        }
+    }
+    if hop_count == 0 {
+        for path in &hopped_paths {
+            fs::remove_file(path)?;
+        }
+    }
+
+    let duration = start_time.elapsed();
+
+    // Structured run report: provenance for anything downstream that
+    // reads this output later, independent of whether logs were kept.
+    // Best-effort, a failure to write it is a warning, not a reason to
+    // report the whole run as failed, since the demultiplexed output
+    // itself is already complete and on disk at this point.
+    let samples_report: Vec<report::SampleReport> = table
+        .samples
+        .iter()
+        .enumerate()
+        .map(|(idx, sample)| {
+            let total = record_stats.get(&idx).copied().unwrap_or(0);
+            let exact = exact_stats.get(&idx).copied().unwrap_or(0);
+            report::SampleReport {
+                names: sample.names.clone(),
+                total,
+                exact,
+                mismatched: total.saturating_sub(exact),
+            }
+        })
+        .collect();
+    let total_records: u64 = samples_report.iter().map(|s| s.total as u64).sum::<u64>()
+        + unk_count as u64
+        + hop_count as u64;
+
+    let run_report = report::RunReport {
+        tool: "sabreur",
+        version: env!("CARGO_PKG_VERSION"),
+        generated_at: chrono::Utc::now().to_rfc3339(),
+        mode: if cli.long_read {
+            "long-read"
+        } else if is_pe {
+            "paired-end"
+        } else {
+            "single-end"
+        },
+        dual_index: table.dual_index,
+        parameters: report::Parameters {
+            mismatch,
+            long_read: cli.long_read,
+            max_edits: cli.max_edits,
+            search_window: cli.search_window,
+            allow_ambiguous_barcodes: cli.allow_ambiguous_barcodes,
+        },
+        inputs: report::Inputs {
+            barcode_file: report::FileIdentity::of(&cli.barcode),
+            forward: report::FileIdentity::of(&cli.forward),
+            reverse: cli.reverse.as_deref().map(report::FileIdentity::of),
+        },
+        samples: samples_report,
+        unknown: unk_count,
+        hopped: table.dual_index.then_some(hop_count),
+        total_records,
+        walltime_seconds: duration.as_secs_f64(),
+    };
+
+    match run_report.write_to_dir(&cli.output) {
+        Ok((json_path, txt_path)) => {
+            if !cli.quiet {
+                info!(
+                    "Run report written to {} and {}",
+                    json_path.display(),
+                    txt_path.display()
+                );
+            }
+        }
+        Err(e) => warn!("Failed to write run report: {e:#}"),
+    }
+
     if !cli.quiet {
-        let duration = start_time.elapsed();
         info!("Results saved in {}", cli.output.display());
         info!(
             "Walltime: {}h:{}m:{}s {}ms",

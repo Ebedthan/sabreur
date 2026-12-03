@@ -1,14 +1,11 @@
 [package]
 name = "sabreur"
-version = "0.7.0"
+version = "1.0.0"
+edition = "2021"
 authors = ["Anicet Ebou <anicet.ebou@gmail.com>"]
-edition = "2018"
-description = "sabreur is a barcode demultiplexing tool for fasta and fastq files"
-homepage = "https://github.com/Ebedthan/sabreur"
-readme = "README.md"
+description = "A general-purpose FASTA/FASTQ demultiplexer: single or dual/combinatorial indexes, short- or long-read, with index-hop detection and a barcode-design safety check."
 license = "MIT"
-categories = ["command-line-utilities"]
-keywords = ["bioinformatics", "demultiplexing"]
+readme = "README.md"
 
 [dependencies]
 anyhow = "1"
@@ -19,9 +16,8 @@ chrono = "0.4"
 exitcode = "1"
 niffler = "3"
 needletail = "0.6"
-# Bounded edit-distance (Levenshtein) search for long-read barcode
-# matching (src/matching.rs). Was previously a dev-only benchmark
-# dependency; now used by production code, hence the move.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 triple_accel = "0.4"
 
 [dev-dependencies]
@@ -31,16 +27,3 @@ criterion = "0.5"
 [[bench]]
 name = "my_benchmark"
 harness = false
-
-[profile.release]
-opt-level = 3
-debug = true
-overflow-checks = false
-lto = 'thin'
-panic = 'abort'
-incremental = false
-
-[[bin]]
-name = "sabreur"
-path = "src/main.rs"
-bench = false

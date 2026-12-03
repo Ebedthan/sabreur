@@ -523,7 +523,7 @@ mod tests {
     #[test]
     fn test_window_same_barcode_at_multiple_offsets_is_not_a_tie() {
         // The barcode matches exactly at offset 0 AND, coincidentally,
-        // within tolerance at offset 1 too -- that must NOT be treated
+        // within tolerance at offset 1 too, that must NOT be treated
         // as an ambiguous tie, since it's the same barcode either way.
         let barcodes: Vec<&[u8]> = vec![b"AAAA"];
         let seq = b"AAAAA"; // offset 0: AAAA (0 mm); offset 1: AAAA (0 mm)
