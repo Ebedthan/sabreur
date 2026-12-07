@@ -16,19 +16,6 @@ pub fn setup_logging(quiet: bool) -> anyhow::Result<()> {
         log::LevelFilter::Debug
     };
 
-    // The log file keeps everything, with timestamps, for later debugging.
-    let file_config = fern::Dispatch::new()
-        .format(|out, message, record| {
-            out.finish(format_args!(
-                "{}[{}][{}] {}",
-                chrono::Local::now().format("[%Y-%m-%d][%H:%M:%S]"),
-                record.target(),
-                record.level(),
-                message
-            ))
-        })
-        .chain(fern::log_file("sabreur.log")?);
-
     // The console stays clean: messages are printed as they are, and only
     // warnings and errors get a (colored, on a terminal) label.
     let use_color = io::stdout().is_terminal();
@@ -50,7 +37,6 @@ pub fn setup_logging(quiet: bool) -> anyhow::Result<()> {
 
     fern::Dispatch::new()
         .level(level_filter)
-        .chain(file_config)
         .chain(stdout_config)
         .apply()?;
 
@@ -303,7 +289,7 @@ impl Drop for ThreadedWriter {
     }
 }
 
-// Tests -----------------------------------------------------------------------------
+// Tests
 #[cfg(test)]
 mod tests {
     use super::*;
