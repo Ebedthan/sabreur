@@ -18,6 +18,7 @@ mod barcode;
 mod cli;
 mod demux;
 mod matching;
+mod progress;
 mod report;
 mod utils;
 
@@ -39,10 +40,6 @@ fn main() -> anyhow::Result<()> {
     // Handle compression
     if let Some(fmt_str) = cli.format {
         output_format = utils::to_niffler_format(fmt_str)?;
-        info!(
-            "Output files will {} compressed",
-            utils::to_compression_ext(output_format)
-        );
     }
 
     // Determine mode
@@ -53,18 +50,6 @@ fn main() -> anyhow::Result<()> {
              (Oxford Nanopore, PacBio) aren't sequenced as paired-end reads."
         ));
     }
-    info!(
-        "sabreur v{} starting up in {} mode",
-        env!("CARGO_PKG_VERSION"),
-        if cli.long_read {
-            "long-read"
-        } else if is_pe {
-            "paired-end"
-        } else {
-            "single-end"
-        }
-    );
-
     // Read and validate the barcode file up front, before touching the
     // output directory, so a malformed barcode file fails fast without
     // side effects on disk.
@@ -99,14 +84,57 @@ fn main() -> anyhow::Result<()> {
 
     let mut record_stats: HashMap<usize, u32> = HashMap::new();
 
-    if cli.long_read {
-        info!(
-            "Matching barcodes by edit distance (max {} edit(s)), searching both strands within \
-             {} base(s) of either read end",
-            errors, cli.search_window
+    if !cli.quiet {
+        let matching = if cli.long_read {
+            format!(
+                "up to {} edit{} (edit distance), {} base window",
+                errors,
+                if errors == 1 { "" } else { "s" },
+                cli.search_window
+            )
+        } else if errors == 0 {
+            "exact match".to_string()
+        } else {
+            format!(
+                "up to {} mismatch{}",
+                errors,
+                if errors == 1 { "" } else { "es" }
+            )
+        };
+        let compression = match utils::to_compression_ext(output_format) {
+            "" => String::new(),
+            ext => format!("  ({} compressed)", ext.trim_start_matches('.')),
+        };
+        let mut banner = format!(
+            "sabreur {}  {} \u{b7} {} \u{b7} {} sample{}\n",
+            env!("CARGO_PKG_VERSION"),
+            if cli.long_read {
+                "long-read"
+            } else if is_pe {
+                "paired-end"
+            } else {
+                "single-end"
+            },
+            if table.dual_index {
+                "dual-index"
+            } else {
+                "single-index"
+            },
+            table.samples.len(),
+            if table.samples.len() == 1 { "" } else { "s" }
         );
-    } else if errors != 0 {
-        warn!("Allowing up to {} mismatch(es) per barcode", errors);
+        banner.push_str(&format!("  barcodes  {}\n", cli.barcode));
+        banner.push_str(&format!("  reads     {}\n", cli.forward));
+        if let Some(reverse) = &cli.reverse {
+            banner.push_str(&format!("            {reverse}\n"));
+        }
+        banner.push_str(&format!(
+            "  output    {}{}\n",
+            cli.output.display(),
+            compression
+        ));
+        banner.push_str(&format!("  matching  {matching}\n"));
+        info!("{}", banner);
     }
 
     // Output directory handling
@@ -119,7 +147,6 @@ fn main() -> anyhow::Result<()> {
             process::exit(EXIT_CANTCREAT);
         }
 
-        info!("Reusing directory {}", cli.output.display());
         fs::remove_dir_all(&cli.output).with_context(|| {
             anyhow!(
                 "Failed to remove '{}'. Check your permissions.",
@@ -181,12 +208,11 @@ fn main() -> anyhow::Result<()> {
         sample_outputs.push(writers);
     }
 
-    // The extension follows the input: FASTQ in, `.fq` out; FASTA in, `.fa` out.
-    let bucket_ext = utils::bucket_extension(&cli.forward);
-
     // Build a shared bucket's output file(s) (unknown, or hopped) under a
     // given base name, returning both the writers and the paths (the
     // paths are needed afterward to delete an empty bucket's files).
+    // The extension follows the input: FASTQ in, `.fq` out; FASTA in, `.fa` out.
+    let bucket_ext = utils::bucket_extension(&cli.forward);
     let build_bucket =
         |base_name: &str| -> anyhow::Result<(demux::Outputs, Vec<std::path::PathBuf>)> {
             let mut writers = Vec::with_capacity(n_outputs);
@@ -229,7 +255,9 @@ fn main() -> anyhow::Result<()> {
     let index = demux::MatchIndex::build(&table)?;
     let mut exact_stats: HashMap<usize, u32> = HashMap::new();
 
-    // Main processing
+    // Main processing, with a progress bar on a terminal.
+    let input_size = fs::metadata(&cli.forward).map(|m| m.len()).unwrap_or(0);
+    let bar = progress::Bar::start(input_size, !cli.quiet);
     let (unk_count, hop_count) = if cli.long_read {
         demux::longread_demux(
             &cli.forward,
@@ -261,27 +289,7 @@ fn main() -> anyhow::Result<()> {
         )?
     };
 
-    if !cli.quiet {
-        for (idx, sample) in table.samples.iter().enumerate() {
-            if let Some(&count) = record_stats.get(&idx) {
-                info!(
-                    "{} records found for sample {}",
-                    count,
-                    sample.names.join("/")
-                );
-            }
-        }
-        if unk_count > 0 {
-            info!("{} records routed to unknown/unmatched", unk_count);
-        }
-        if hop_count > 0 {
-            warn!(
-                "{} records flagged as index hops (each barcode component matched \
-                 unambiguously, but to parts of two different samples)",
-                hop_count
-            );
-        }
-    }
+    drop(bar); // clears the progress line before anything else is printed
 
     // Flush every writer now, before deciding which (if any) shared-bucket
     // files to delete. Writers are held open for the whole run for
@@ -367,28 +375,20 @@ fn main() -> anyhow::Result<()> {
     };
 
     match run_report.write_to_dir(&cli.output) {
-        Ok((json_path, txt_path)) => {
+        Ok((_, txt_path)) => {
+            if !cli.quiet {
+                info!("{}", run_report.render_console_summary(&txt_path));
+            }
+        }
+        Err(e) => {
+            warn!("Failed to write run report: {e:#}");
             if !cli.quiet {
                 info!(
-                    "Run report written to {} and {}",
-                    json_path.display(),
-                    txt_path.display()
+                    "{}",
+                    run_report.render_console_summary(&cli.output.join("run_report.txt"))
                 );
             }
         }
-        Err(e) => warn!("Failed to write run report: {e:#}"),
-    }
-
-    if !cli.quiet {
-        info!("Results saved in {}", cli.output.display());
-        info!(
-            "Walltime: {}h:{}m:{}s {}ms",
-            duration.as_secs() / 3600,
-            (duration.as_secs() / 60) % 60,
-            duration.as_secs() % 60,
-            duration.as_millis() % 1000
-        );
-        info!("Thanks. Share. Come again!");
     }
 
     Ok(())

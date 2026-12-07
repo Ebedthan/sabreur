@@ -152,6 +152,42 @@ impl RunReport {
         out
     }
 
+    /// The short summary printed to the console at the end of a run: how
+    /// long it took, how many reads, and where each sample's reads went.
+    /// (`run_report.txt` holds the full detail.)
+    pub fn render_console_summary(&self, report_path: &Path) -> String {
+        use crate::progress::{format_count, format_duration};
+
+        let mut rows: Vec<(String, u64)> = self
+            .samples
+            .iter()
+            .map(|s| (s.names.join("/"), s.total as u64))
+            .collect();
+        rows.push(("unknown".to_string(), self.unknown as u64));
+        if let Some(hopped) = self.hopped {
+            rows.push(("index hops".to_string(), hopped as u64));
+        }
+
+        let name_width = rows.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
+        let total = self.total_records.max(1) as f64;
+
+        let mut out = format!(
+            "done in {} \u{b7} {} reads\n\n",
+            format_duration(std::time::Duration::from_secs_f64(self.walltime_seconds)),
+            format_count(self.total_records)
+        );
+        for (name, count) in &rows {
+            out.push_str(&format!(
+                "  {:<name_width$}  {:>11}  {:>5.1}%\n",
+                name,
+                format_count(*count),
+                *count as f64 / total * 100.0
+            ));
+        }
+        out.push_str(&format!("\nreport: {}", report_path.display()));
+        out
+    }
+
     /// Write both `run_report.json` and `run_report.txt` into `dir`
     /// (normally the run's output directory). Best-effort: a failure
     /// here is reported to the caller but should never be treated as
@@ -291,5 +327,29 @@ mod tests {
 
         let txt_content = std::fs::read_to_string(&txt_path).unwrap();
         assert!(txt_content.contains("sample_A"));
+    }
+
+    #[test]
+    fn test_console_summary_lists_samples_unknown_and_shares() {
+        let mut report = sample_report();
+        report.walltime_seconds = 68.9;
+        report.hopped = Some(2);
+        let text = report.render_console_summary(Path::new("out/run_report.txt"));
+
+        assert!(text.starts_with("done in 1m 09s"));
+        assert!(text.contains("18 reads"));
+        assert!(text.contains("sample_A"));
+        assert!(text.contains("unknown"));
+        assert!(text.contains("index hops"));
+        assert!(text.contains("report: out/run_report.txt"));
+        // sample_A: 10 of 18 reads.
+        assert!(text.contains(" 55.6%"));
+    }
+
+    #[test]
+    fn test_console_summary_has_no_hop_row_for_single_index_runs() {
+        let report = sample_report();
+        let text = report.render_console_summary(Path::new("r.txt"));
+        assert!(!text.contains("index hops"));
     }
 }

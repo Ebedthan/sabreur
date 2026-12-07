@@ -15,9 +15,9 @@
 //!   - `Strand` lets a barcode also be searched on the read's reverse
 //!     complement, needed for long-read kits where orientation isn't
 //!     fixed.
-//!   - `MatchMode` separates *how* distance is computed, Hamming for
+//!   - `MatchMode` separates *how* distance is computed -- Hamming for
 //!     short reads, or bounded edit (Levenshtein) distance for
-//!     indel-heavy long-read platforms (Nanopore/PacBio), from the
+//!     indel-heavy long-read platforms (Nanopore/PacBio) -- from the
 //!     position/strand search around it.
 //!
 //! `find_best_match` ties these together and keeps the same ambiguity
@@ -28,7 +28,7 @@
 //! caller routes the read to unknown rather than guessing.
 //!
 //! Edit-distance search uses `triple_accel::levenshtein_search_simd_with_opts`
-//! (verified against its real source/API before use, see the project
+//! (verified against its real source/API before use -- see the project
 //! history around the niffler signature mismatch for why that matters
 //! here). Rather than probing discrete offsets the way Hamming does,
 //! edit-distance search resolves a `SearchWindow` into one contiguous
@@ -101,7 +101,7 @@ impl SearchWindow {
     /// barcode of `bc_len`, into the concrete list of valid start
     /// offsets into the haystack (valid meaning `start + bc_len <=
     /// haystack_len`). Used by Hamming search. Never panics on a
-    /// haystack shorter than the barcode, it simply yields no offsets.
+    /// haystack shorter than the barcode -- it simply yields no offsets.
     fn resolve(&self, haystack_len: usize, bc_len: usize) -> Vec<usize> {
         if bc_len > haystack_len {
             return Vec::new();
@@ -338,7 +338,7 @@ fn resolve_best<'a>(
 /// anywhere in the search space (any allowed offset, any allowed strand)
 /// is found first; barcodes are then compared against each other by
 /// that best distance. This means a barcode matching at two different
-/// offsets, or on both strands, is not itself an ambiguity, it's still
+/// offsets, or on both strands, is not itself an ambiguity -- it's still
 /// one barcode, hence one sample. Ambiguity is only ever between two
 /// *different* barcode sequences tied at the same best distance.
 pub fn find_best_match<'a>(
@@ -381,7 +381,7 @@ pub fn find_best_match<'a>(
     }
 }
 
-// Tests
+// Tests -----------------------------------------------------------------------------
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,7 +394,7 @@ mod tests {
         MatchMode::EditDistance { max_edits }
     }
 
-    // parity with the original best_barcode_match behavior
+    // -- parity with the original best_barcode_match behavior ---------------
 
     #[test]
     fn test_exact_wins_over_mismatch() {
@@ -485,7 +485,7 @@ mod tests {
         .is_none());
     }
 
-    // position-tolerant window (direction 4)
+    // -- position-tolerant window (direction 4) ------------------------------
 
     #[test]
     fn test_window_finds_barcode_shifted_by_spacer() {
@@ -523,7 +523,7 @@ mod tests {
     #[test]
     fn test_window_same_barcode_at_multiple_offsets_is_not_a_tie() {
         // The barcode matches exactly at offset 0 AND, coincidentally,
-        // within tolerance at offset 1 too, that must NOT be treated
+        // within tolerance at offset 1 too -- that must NOT be treated
         // as an ambiguous tie, since it's the same barcode either way.
         let barcodes: Vec<&[u8]> = vec![b"AAAA"];
         let seq = b"AAAAA"; // offset 0: AAAA (0 mm); offset 1: AAAA (0 mm)
@@ -532,7 +532,7 @@ mod tests {
         assert_eq!(m.barcode, b"AAAA".as_ref());
     }
 
-    // reverse-complement / strand search
+    // -- reverse-complement / strand search -----------------------------------
 
     #[test]
     fn test_reverse_complement_basic() {
@@ -596,7 +596,7 @@ mod tests {
         assert_eq!(m.strand, Orientation::Forward);
     }
 
-    // edit-distance matching (direction 5)
+    // -- edit-distance matching (direction 5) --------------------------------
 
     #[test]
     fn test_edit_distance_exact_match() {
@@ -611,7 +611,7 @@ mod tests {
 
     #[test]
     fn test_edit_distance_tolerates_insertion_before_barcode() {
-        // A single inserted base shifts the true start by 1, something
+        // A single inserted base shifts the true start by 1 -- something
         // Hamming at a fixed offset cannot see past, but edit distance
         // naturally absorbs since it's searching a region, not a slot.
         let barcodes: Vec<&[u8]> = vec![b"ACCGTA"];
@@ -647,7 +647,7 @@ mod tests {
     #[test]
     fn test_edit_distance_ambiguous_tie_returns_none() {
         // Two distinct barcodes both reachable at the same edit distance
-        // from the read, a genuine tie, must route to unknown.
+        // from the read -- a genuine tie, must route to unknown.
         let barcodes: Vec<&[u8]> = vec![b"AAAAAA", b"CAAAAA"];
         let seq = b"TAAAAA"; // 1 substitution from each
         let window = SearchWindow::exact();

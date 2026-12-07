@@ -4,21 +4,19 @@
 // to those terms.
 
 use std::fs::File;
-use std::io;
+use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
-
-use fern::colors::ColoredLevelConfig;
 
 use crate::cli;
 
 pub fn setup_logging(quiet: bool) -> anyhow::Result<()> {
-    let colors = ColoredLevelConfig::default();
     let level_filter = if quiet {
         log::LevelFilter::Warn
     } else {
         log::LevelFilter::Debug
     };
 
+    // The log file keeps everything, with timestamps, for later debugging.
     let file_config = fern::Dispatch::new()
         .format(|out, message, record| {
             out.finish(format_args!(
@@ -31,14 +29,22 @@ pub fn setup_logging(quiet: bool) -> anyhow::Result<()> {
         })
         .chain(fern::log_file("sabreur.log")?);
 
+    // The console stays clean: messages are printed as they are, and only
+    // warnings and errors get a (colored, on a terminal) label.
+    let use_color = io::stdout().is_terminal();
     let stdout_config = fern::Dispatch::new()
-        .format(move |out, message, record| {
-            out.finish(format_args!(
-                "[{}][{}] {}",
-                chrono::Local::now().format("%H:%M:%S"),
-                colors.color(record.level()),
+        .format(move |out, message, record| match record.level() {
+            log::Level::Warn => out.finish(format_args!(
+                "{}: {}",
+                label("warning", "33", use_color),
                 message
-            ))
+            )),
+            log::Level::Error => out.finish(format_args!(
+                "{}: {}",
+                label("error", "31", use_color),
+                message
+            )),
+            _ => out.finish(format_args!("{}", message)),
         })
         .chain(io::stdout());
 
@@ -49,6 +55,15 @@ pub fn setup_logging(quiet: bool) -> anyhow::Result<()> {
         .apply()?;
 
     Ok(())
+}
+
+/// `text`, in the given ANSI color when `color` is set.
+fn label(text: &str, ansi_code: &str, color: bool) -> String {
+    if color {
+        format!("\x1b[{ansi_code}m{text}\x1b[0m")
+    } else {
+        text.to_string()
+    }
 }
 
 pub fn create_relpath_from(
@@ -108,6 +123,23 @@ pub fn which_format(filename: &str) -> anyhow::Result<niffler::send::compression
     let raw_in = Box::new(io::BufReader::new(file));
     let (_, compression) = niffler::send::sniff(raw_in)?;
     Ok(compression)
+}
+
+/// File extension for the shared `unknown` and `hopped` outputs, chosen
+/// from the first record of the input: `.fq` for FASTQ, `.fa` for FASTA.
+/// Falls back to `.fa` if the file is empty or unreadable; any real
+/// problem with the input is reported by the demultiplexing step itself.
+pub fn bucket_extension(filename: &str) -> &'static str {
+    let Ok((reader, _)) = niffler::send::from_path(filename) else {
+        return "fa";
+    };
+    let Ok(mut fastx) = needletail::parse_fastx_reader(reader) else {
+        return "fa";
+    };
+    match fastx.next() {
+        Some(Ok(record)) if record.format() == needletail::parser::Format::Fastq => "fq",
+        _ => "fa",
+    }
 }
 
 // Write to provided data to a fasta file in append mode
@@ -271,46 +303,10 @@ impl Drop for ThreadedWriter {
     }
 }
 
-/// File extension for the shared `unknown` and `hopped` outputs, chosen
-/// from the first record of the input: `.fq` for FASTQ, `.fa` for FASTA.
-/// Falls back to `.fa` if the file is empty or unreadable; any real
-/// problem with the input is reported by the demultiplexing step itself.
-pub fn bucket_extension(filename: &str) -> &'static str {
-    let Ok((reader, _)) = niffler::send::from_path(filename) else {
-        return "fa";
-    };
-    let Ok(mut fastx) = needletail::parse_fastx_reader(reader) else {
-        return "fa";
-    };
-    match fastx.next() {
-        Some(Ok(record)) if record.format() == needletail::parser::Format::Fastq => "fq",
-        _ => "fa",
-    }
-}
-
-// Tests
+// Tests -----------------------------------------------------------------------------
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_bucket_extension_follows_input_format() {
-        // FASTQ input (plain and compressed) => .fq
-        assert_eq!(bucket_extension("tests/test.fq.gz"), "fq");
-        assert_eq!(bucket_extension("tests/test.fq.zst"), "fq");
-        // FASTA input -> .fa
-        assert_eq!(bucket_extension("tests/test.fa.gz"), "fa");
-    }
-
-    #[test]
-    fn test_bucket_extension_falls_back_to_fa_for_missing_or_empty_input() {
-        assert_eq!(bucket_extension("tests/does_not_exist.fq"), "fa");
-
-        let dir = tempfile::tempdir().unwrap();
-        let empty = dir.path().join("empty.fq");
-        std::fs::write(&empty, b"").unwrap();
-        assert_eq!(bucket_extension(empty.to_str().unwrap()), "fa");
-    }
 
     #[test]
     fn test_create_relpath_from() {
@@ -409,7 +405,7 @@ mod tests {
     // (parse_barcode_table / check_barcode_separation); see its own test
     // module for the equivalent coverage under the new schema.
 
-    // create_output_writer
+    // -- create_output_writer ---------------------------------------------
 
     #[test]
     fn test_create_output_writer_roundtrip_uncompressed() {
@@ -502,5 +498,24 @@ mod tests {
         w.write_all(&vec![0u8; 300_000]).unwrap();
         let err = w.flush().unwrap_err();
         assert!(err.to_string().contains("disk full"));
+    }
+
+    #[test]
+    fn test_bucket_extension_follows_input_format() {
+        // FASTQ input (plain and compressed) -> .fq
+        assert_eq!(bucket_extension("tests/test.fq.gz"), "fq");
+        assert_eq!(bucket_extension("tests/test.fq.zst"), "fq");
+        // FASTA input -> .fa
+        assert_eq!(bucket_extension("tests/test.fa.gz"), "fa");
+    }
+
+    #[test]
+    fn test_bucket_extension_falls_back_to_fa_for_missing_or_empty_input() {
+        assert_eq!(bucket_extension("tests/does_not_exist.fq"), "fa");
+
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty.fq");
+        std::fs::write(&empty, b"").unwrap();
+        assert_eq!(bucket_extension(empty.to_str().unwrap()), "fa");
     }
 }

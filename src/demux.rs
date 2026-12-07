@@ -170,7 +170,7 @@ fn route(
 /// A function to demultiplex a FASTA/FASTQ file. Supports both
 /// single-index (one component, searched across the whole read) and
 /// dual/combinatorial-index (two components: the first searched at the
-/// start of the read, the second searched in whatever follows it,
+/// start of the read, the second searched in whatever follows it ,
 /// i.e. the two barcodes are expected back-to-back at the read's start).
 pub fn se_demux(
     file: &str,
@@ -180,7 +180,7 @@ pub fn se_demux(
     nb_records: &mut HashMap<usize, u32>,
     nb_exact: &mut HashMap<usize, u32>,
 ) -> anyhow::Result<(u32, u32)> {
-    let (reader, _) = niffler::send::from_path(file)?;
+    let reader = crate::progress::open_counted(file)?;
     let mut reader = needletail::parse_fastx_reader(reader)?;
 
     let dual = index.n_components() == 2;
@@ -201,6 +201,7 @@ pub fn se_demux(
     let mut hop_count = 0u32;
 
     while let Some(record) = reader.next() {
+        crate::progress::count_record();
         let record = record?;
         let seq = record.seq();
 
@@ -257,7 +258,7 @@ pub fn se_demux(
 /// native barcoding kits that attach one barcode near each end of the
 /// read. Component 1 is searched in the start-anchored window and
 /// component 2 in the end-anchored window, independently and both
-/// required, unlike the single-index fallback, there is no "try the
+/// required , unlike the single-index fallback, there is no "try the
 /// other end instead" here, since the two ends carry different
 /// information.
 pub fn longread_demux(
@@ -269,7 +270,7 @@ pub fn longread_demux(
     nb_records: &mut HashMap<usize, u32>,
     nb_exact: &mut HashMap<usize, u32>,
 ) -> anyhow::Result<(u32, u32)> {
-    let (reader, _) = niffler::send::from_path(file)?;
+    let reader = crate::progress::open_counted(file)?;
     let mut reader = needletail::parse_fastx_reader(reader)?;
 
     if index.components[0].is_empty() {
@@ -285,6 +286,7 @@ pub fn longread_demux(
     let mut hop_count = 0u32;
 
     while let Some(record) = reader.next() {
+        crate::progress::count_record();
         let record = record?;
         let seq = record.seq();
 
@@ -296,7 +298,7 @@ pub fn longread_demux(
             // Strand::Both on its own would let a component-0 match on
             // the forward read combine with a component-1 match that
             // only exists on the reverse complement of the very same
-            // sequence, a physically impossible pairing, and exactly
+            // sequence , a physically impossible pairing, and exactly
             // what happens when a barcode's reverse complement equals
             // another component's sequence. So we resolve one orientation
             // for the whole read first (forward, falling back to reverse
@@ -399,7 +401,7 @@ pub fn longread_demux(
 /// both records together. Single-index: decided from the forward (R1)
 /// read only (preserves the original sabreur behavior). Dual-index:
 /// component 1 is searched in the forward read and component 2 in the
-/// reverse read, the natural mapping for an inline dual-index
+/// reverse read , the natural mapping for an inline dual-index
 /// amplicon design (a barcode on each primer).
 pub fn pe_demux(
     forward: &str,
@@ -410,7 +412,7 @@ pub fn pe_demux(
     nb_records: &mut HashMap<usize, u32>,
     nb_exact: &mut HashMap<usize, u32>,
 ) -> anyhow::Result<(u32, u32)> {
-    let (forward_reader, _) = niffler::send::from_path(forward)?;
+    let forward_reader = crate::progress::open_counted(forward)?;
     let (reverse_reader, _) = niffler::send::from_path(reverse)?;
 
     let mut forward_fastx_reader = needletail::parse_fastx_reader(forward_reader)?;
@@ -434,7 +436,10 @@ pub fn pe_demux(
         let rev_item = reverse_fastx_reader.next();
 
         let (fwd_record, rev_record) = match (fwd_item, rev_item) {
-            (Some(f), Some(r)) => (f?, r?),
+            (Some(f), Some(r)) => {
+                crate::progress::count_record();
+                (f?, r?)
+            }
             (None, None) => break,
             _ => {
                 return Err(anyhow::anyhow!(
@@ -486,7 +491,7 @@ pub fn pe_demux(
     Ok((unk_count, hop_count))
 }
 
-// Tests
+// Tests ,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,7 +542,7 @@ mod tests {
         }
     }
 
-    // se_demux, single-index
+    // , se_demux, single-index ,,,,,,,,,,,,,,,,,,,,,,,-
 
     #[test]
     fn test_se_demux_routes_reads_to_correct_files() {
@@ -595,9 +600,9 @@ mod tests {
 
     #[test]
     fn test_se_demux_tracks_exact_vs_mismatched_separately_per_sample() {
-        // At,mismatch 1, a perfect match and a 1-mismatch match are
+        // At ,mismatch 1, a perfect match and a 1-mismatch match are
         // both assigned to the sample (nb_records counts both), but only
-        // the perfect one is "exact" (nb_exact counts just it), this is
+        // the perfect one is "exact" (nb_exact counts just it) , this is
         // exactly the distinction the run report needs to tell a clean
         // match from one that only passed within tolerance.
         let table = single_index_table("ACCGTA", 1);
@@ -647,7 +652,7 @@ mod tests {
         assert!(MatchIndex::build(&table).is_err());
     }
 
-    // se_demux, dual-index
+    // , se_demux, dual-index ,,,,,,,,,,,,,,,,,,,,,,,,,
 
     #[test]
     fn test_se_demux_dual_index_routes_by_both_components() {
@@ -725,7 +730,7 @@ mod tests {
 
         // Two registered samples: (AAAA,CCCC) and (TTTT,GGGG). A read
         // carrying AAAA + GGGG matches each component unambiguously, but
-        // that combination was never registered together, an index
+        // that combination was never registered together , an index
         // hop, not a plain unmatched read.
         let table = BarcodeTable {
             samples: vec![
@@ -806,7 +811,7 @@ mod tests {
         }
     }
 
-    // longread_demux
+    // , longread_demux ,,,,,,,,,,,,,,,,,,,,,,,,,,,,-
 
     #[test]
     fn test_longread_demux_falls_back_from_start_window_to_end_window() {
@@ -958,7 +963,7 @@ mod tests {
         // anywhere, must NOT be assigned: searching each component for
         // Strand::Both independently would let component 1 match on the
         // forward read while component 2 "matches" on the reverse
-        // complement of that very same sequence, a physically
+        // complement of that very same sequence , a physically
         // impossible combination, since one read is only ever one
         // strand. This must route to unknown.
         let table = BarcodeTable {
@@ -988,7 +993,7 @@ mod tests {
         let mut nb_records: HashMap<usize, u32> = HashMap::new();
         let mut nb_exact: HashMap<usize, u32> = HashMap::new();
 
-        // No "GGGGTTTT" anywhere in this read, its only relation to
+        // No "GGGGTTTT" anywhere in this read , its only relation to
         // component 2 is that component 1's reverse complement happens
         // to equal it, which must not be enough.
         let read = "AAAACCCCmiddlebodyherehere";
@@ -1020,7 +1025,7 @@ mod tests {
         // The legitimate counterpart to the test above: a long-read
         // molecule can genuinely be sequenced on either strand. When
         // BOTH components are found consistently in the reverse
-        // complement, not just one of them, that's a real match and
+        // complement , not just one of them , that's a real match and
         // must still be assigned.
         let table = BarcodeTable {
             samples: vec![Sample {
@@ -1083,7 +1088,7 @@ mod tests {
         assert!(bc_content.contains("read"));
     }
 
-    // pe_demux, single-index
+    // , pe_demux, single-index ,,,,,,,,,,,,,,,,,,,,,,,,,
 
     #[test]
     fn test_pe_demux_keeps_mates_paired_and_routes_from_r1_only() {
@@ -1168,7 +1173,7 @@ mod tests {
         let mut nb_records: HashMap<usize, u32> = HashMap::new();
         let mut nb_exact: HashMap<usize, u32> = HashMap::new();
 
-        // test_R1.fq.gz has 2 records, short_R2.fq.gz has only 1, this
+        // test_R1.fq.gz has 2 records, short_R2.fq.gz has only 1 , this
         // must be a clear error, not silently truncate to the shorter file.
         let result = pe_demux(
             "tests/test_R1.fq.gz",
@@ -1182,7 +1187,7 @@ mod tests {
         assert!(result.is_err());
     }
 
-    // pe_demux, dual-index
+    // , pe_demux, dual-index ,,,,,,,,,,,,,,,,,,,,,,,,,
 
     #[test]
     fn test_pe_demux_dual_index_uses_r1_and_r2_independently() {
