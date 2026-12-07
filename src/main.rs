@@ -181,6 +181,9 @@ fn main() -> anyhow::Result<()> {
         sample_outputs.push(writers);
     }
 
+    // The extension follows the input: FASTQ in, `.fq` out; FASTA in, `.fa` out.
+    let bucket_ext = utils::bucket_extension(&cli.forward);
+
     // Build a shared bucket's output file(s) (unknown, or hopped) under a
     // given base name, returning both the writers and the paths (the
     // paths are needed afterward to delete an empty bucket's files).
@@ -190,9 +193,9 @@ fn main() -> anyhow::Result<()> {
             let mut paths = Vec::with_capacity(n_outputs);
             for slot in 0..n_outputs {
                 let name = if is_pe {
-                    format!("{base_name}_R{}.fa", slot + 1)
+                    format!("{base_name}_R{}.{bucket_ext}", slot + 1)
                 } else {
-                    format!("{base_name}.fa")
+                    format!("{base_name}.{bucket_ext}")
                 };
                 let path = utils::create_relpath_from(&cli.output, &name, format_for_slot(slot));
                 writers.push(utils::create_output_writer(

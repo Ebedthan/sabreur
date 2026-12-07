@@ -271,10 +271,46 @@ impl Drop for ThreadedWriter {
     }
 }
 
+/// File extension for the shared `unknown` and `hopped` outputs, chosen
+/// from the first record of the input: `.fq` for FASTQ, `.fa` for FASTA.
+/// Falls back to `.fa` if the file is empty or unreadable; any real
+/// problem with the input is reported by the demultiplexing step itself.
+pub fn bucket_extension(filename: &str) -> &'static str {
+    let Ok((reader, _)) = niffler::send::from_path(filename) else {
+        return "fa";
+    };
+    let Ok(mut fastx) = needletail::parse_fastx_reader(reader) else {
+        return "fa";
+    };
+    match fastx.next() {
+        Some(Ok(record)) if record.format() == needletail::parser::Format::Fastq => "fq",
+        _ => "fa",
+    }
+}
+
 // Tests
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_bucket_extension_follows_input_format() {
+        // FASTQ input (plain and compressed) => .fq
+        assert_eq!(bucket_extension("tests/test.fq.gz"), "fq");
+        assert_eq!(bucket_extension("tests/test.fq.zst"), "fq");
+        // FASTA input -> .fa
+        assert_eq!(bucket_extension("tests/test.fa.gz"), "fa");
+    }
+
+    #[test]
+    fn test_bucket_extension_falls_back_to_fa_for_missing_or_empty_input() {
+        assert_eq!(bucket_extension("tests/does_not_exist.fq"), "fa");
+
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty.fq");
+        std::fs::write(&empty, b"").unwrap();
+        assert_eq!(bucket_extension(empty.to_str().unwrap()), "fa");
+    }
 
     #[test]
     fn test_create_relpath_from() {
